@@ -1,53 +1,80 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
   <rect width="200" height="200" fill="#ffffff"/>
   <!-- Wavy BBQ smoke lines -->
-  <path d="M72 41 C65 33, 79 25, 71 15" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
-  <path d="M98 35 C91 27, 105 19, 97 9" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
-  <path d="M124 41 C117 33, 131 25, 123 15" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M68 37 C62 30, 74 22, 67 13" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M95 31 C89 24, 101 16, 94 7" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M122 37 C116 30, 128 22, 121 13" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
 
-  <!-- Dog leash clipped to right D-ring, ending in a closed teardrop handle -->
-  <circle cx="141" cy="79" r="4.2" fill="#ffffff" stroke="#111111" stroke-width="3.2"/>
-  <path d="M145 76 C156 69, 160 55, 164 44" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
-  <path d="M164 44 C156 31, 175 21, 182 33 C187 43, 173 52, 164 44 Z"
-        fill="none" stroke="#111111" stroke-width="4.2" stroke-linejoin="round"/>
+  <!-- Large realistic curved D-ring on right + swivel clasp + draped ribbon leash -->
+  <path d="M135 66 C149 62, 156 71, 154 83 C152 94, 143 97, 134 95"
+        fill="none" stroke="#111111" stroke-width="6.4" stroke-linecap="round"/>
+  <path d="M135 66 C149 62, 156 71, 154 83 C152 94, 143 97, 134 95"
+        fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M152 80 C155 78, 158 79, 159 82 L163 87 L158 91 L154 86 C152 84, 151 82, 152 80 Z"
+        fill="#111111"/>
+  <path d="M160 88 C173 98, 178 111, 177 125"
+        fill="none" stroke="#111111" stroke-width="7.4" stroke-linecap="round"/>
+  <path d="M160 88 C173 98, 178 111, 177 125"
+        fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+  <rect x="172.3" y="122.5" width="9.4" height="6" rx="1.6" fill="#111111"/>
+  <circle cx="177" cy="125.5" r="1.1" fill="#ffffff"/>
+  <path d="M177 128.5 C167.5 140, 167.5 159, 177 160 C186.5 159, 186.5 140, 177 128.5 Z"
+        fill="none" stroke="#111111" stroke-width="4.4" stroke-linejoin="round"/>
 
-  <!-- White hand-drawn dog collar (lifted slightly so AI sparkle tag breathes cleanly) -->
-  <path d="M58 69 C63 51, 133 51, 138 69" fill="none" stroke="#111111" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M55 67 C60 77, 136 77, 141 67 L142 94 C136 106, 60 106, 54 94 Z"
-        fill="#ffffff" stroke="#111111" stroke-width="4.5" stroke-linejoin="round"/>
+  <!-- Smooth closed oval dog collar with shaded hollow back wall -->
+  <path d="M40 68 C47 48, 137 48, 144 68 C137 78, 47 78, 40 68 Z"
+        fill="#e4e4e4" stroke="#111111" stroke-width="4.2" stroke-linejoin="round"/>
+  <path d="M49 70 C64 60, 120 60, 135 70"
+        fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round" opacity="0.32"/>
+  <path d="M39 67 C47 77, 137 77, 145 67 L145 92 C137 103, 47 103, 39 92 Z"
+        fill="#ffffff" stroke="#111111" stroke-width="4.4" stroke-linejoin="round"/>
 
-  <!-- Simple buckle on left -->
-  <rect x="61" y="79" width="11" height="12" rx="1.5" fill="#ffffff" stroke="#111111" stroke-width="3"/>
-  <line x1="66.5" y1="79" x2="66.5" y2="91" stroke="#111111" stroke-width="2.2"/>
+  <!-- Punch holes left of classic buckle -->
+  <circle cx="46.5" cy="83.5" r="2.1" fill="#111111"/>
+  <circle cx="53.5" cy="85.5" r="2.1" fill="#111111"/>
+
+  <!-- Classic rectangular metal buckle with open strap window & short left prong -->
+  <path d="M58 70.5 L87 72.5 L87 102 L58 100 Z"
+        fill="#e8e8e8" stroke="#111111" stroke-width="3.6" stroke-linejoin="round"/>
+  <path d="M64.5 75.5 L80.5 76.8 L80.5 96.5 L64.5 95.2 Z"
+        fill="#ffffff" stroke="#111111" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="75.5" cy="86.5" r="1.9" fill="#111111"/>
+  <path d="M58.5 85 L68.5 85.8"
+        fill="none" stroke="#111111" stroke-width="5.2" stroke-linecap="round"/>
+  <path d="M59.5 85 L67.8 85.7"
+        fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+
+  <!-- Punch hole right before D-ring -->
+  <circle cx="133.5" cy="84" r="2.1" fill="#111111"/>
 
   <!-- Confident, happy & determined meme face -->
-  <path d="M84 79 L96 81.5" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
-  <path d="M118 79 L106 81.5" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
-  <circle cx="91" cy="87.5" r="5.4" fill="#ffffff" stroke="#111111" stroke-width="2.6"/>
-  <circle cx="92.5" cy="87.3" r="2.1" fill="#111111"/>
-  <circle cx="111" cy="87.3" r="5.0" fill="#ffffff" stroke="#111111" stroke-width="2.6"/>
-  <circle cx="112" cy="87" r="2.0" fill="#111111"/>
-  <path d="M92 96.5 Q101 102 111 95.5" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
+  <path d="M94 79.5 L105 81.8" fill="none" stroke="#111111" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M125 79.5 L114 81.8" fill="none" stroke="#111111" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="100.5" cy="86.8" r="4.6" fill="#ffffff" stroke="#111111" stroke-width="2.5"/>
+  <circle cx="101.8" cy="86.6" r="1.9" fill="#111111"/>
+  <circle cx="118.5" cy="86.6" r="4.5" fill="#ffffff" stroke="#111111" stroke-width="2.5"/>
+  <circle cx="119.5" cy="86.4" r="1.9" fill="#111111"/>
+  <path d="M101.5 94.8 Q109.5 99.4 118.5 94" fill="none" stroke="#111111" stroke-width="2.6" stroke-linecap="round"/>
 
-  <!-- Tiny collar ring + classic 4-point AI sparkle tag (bold solid black, crisp at any scale) -->
-  <circle cx="98" cy="105" r="2.6" fill="#ffffff" stroke="#111111" stroke-width="2.2"/>
-  <path d="M98 106.5 C99.2 113.5, 100.5 114.8, 108.5 116 C100.5 117.2, 99.2 118.5, 98 125.5 C96.8 118.5, 95.5 117.2, 87.5 116 C95.5 114.8, 96.8 113.5, 98 106.5 Z"
+  <!-- Tiny collar ring + classic 4-point AI sparkle tag -->
+  <circle cx="94" cy="103.8" r="2.8" fill="#ffffff" stroke="#111111" stroke-width="2.3"/>
+  <path d="M94 105.8 C95.2 112.8, 96.5 114.1, 104.5 115.3 C96.5 116.5, 95.2 117.8, 94 124.8 C92.8 117.8, 91.5 116.5, 83.5 115.3 C91.5 114.1, 92.8 112.8, 94 105.8 Z"
         fill="#111111"/>
 
   <!-- Minimal ember flames (single accent #e63b19) -->
-  <path d="M55 127 Q61 111 68 121 Q73 109 79 127 Z" fill="#e63b19"/>
-  <path d="M117 127 Q123 109 129 121 Q136 111 141 127 Z" fill="#e63b19"/>
+  <path d="M53 127 Q59 111 66 121 Q71 109 77 127 Z" fill="#e63b19"/>
+  <path d="M115 127 Q121 109 127 121 Q134 111 139 127 Z" fill="#e63b19"/>
 
-  <!-- Charcoal kettle BBQ (Proposal 1) -->
-  <line x1="40" y1="128" x2="152" y2="128" stroke="#111111" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M40 128 L31 128 L31 134 L43 134" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
-  <path d="M152 128 L161 128 L161 134 L149 134" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
-  <path d="M44 129 A52 38 0 0 0 148 129 Z" fill="#111111"/>
-  <path d="M58 141 A38 26 0 0 0 79 155" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>
-  <line x1="72" y1="161" x2="60" y2="186" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
-  <line x1="120" y1="161" x2="132" y2="186" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
-  <line x1="96" y1="165" x2="96" y2="185" stroke="#111111" stroke-width="3.6" stroke-linecap="round"/>
-  <line x1="66" y1="176" x2="126" y2="176" stroke="#111111" stroke-width="3"/>
-  <circle cx="59" cy="187" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
-  <circle cx="133" cy="187" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
+  <!-- Charcoal kettle BBQ -->
+  <line x1="38" y1="128" x2="150" y2="128" stroke="#111111" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M38 128 L29 128 L29 134 L41 134" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M150 128 L159 128 L159 134 L147 134" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M42 129 A52 38 0 0 0 146 129 Z" fill="#111111"/>
+  <path d="M56 141 A38 26 0 0 0 77 155" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="70" y1="161" x2="58" y2="186" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="118" y1="161" x2="130" y2="186" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="94" y1="165" x2="94" y2="185" stroke="#111111" stroke-width="3.6" stroke-linecap="round"/>
+  <line x1="64" y1="176" x2="124" y2="176" stroke="#111111" stroke-width="3"/>
+  <circle cx="57" cy="187" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
+  <circle cx="131" cy="187" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
 </svg>
