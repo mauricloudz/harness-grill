@@ -47,7 +47,7 @@
         "@type": "SoftwareApplication",
         "name": "Harness Grill",
         "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "macOS, Linux, Windows WSL",
+        "operatingSystem": "macOS, Linux, Windows",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://mauricloudz.github.io/harness-grill/",
         "codeRepository": "https://github.com/mauricloudz/harness-grill",
@@ -238,19 +238,23 @@
                 <td><code>.codex/config.toml</code>, <code>.codex/hooks.json</code>, <code>.codex/agents/*.toml</code></td>
                 <td>Sandbox &amp; approval policy, exit-2 blocking hooks, <code>read-only</code> TOML reviewer</td>
               </tr>
+              <tr>
+                <th scope="row">Cursor &amp; Gemini CLI <em>(optional)</em></th>
+                <td><code>.cursor/rules/*.mdc</code>, <code>GEMINI.md</code>, <code>.gemini/*</code></td>
+                <td>Enabled via <code>--adapters all</code> from the same <code>.harness/</code> SSOT</td>
+              </tr>
             </tbody>
           </table>
         </div>
 
         <figure class="code-figure">
-          <figcaption id="cli-example-caption">Bootstrap directly from any terminal (zero extra dependencies):</figcaption>
-          <pre role="region" aria-labelledby="cli-example-caption" tabindex="0"><code id="bootstrap-cmd">bash skills/harness-grill/scripts/bootstrap-harness.sh \
-  --target ./my-project \
-  --project my-project \
-  --topology 6 \
-  --autonomy balanced \
-  --max-cycles 3 \
-  --ponytail true</code></pre>
+          <figcaption id="cli-example-caption">Bootstrap natively on macOS, Linux, or Windows (Python 3 stdlib only):</figcaption>
+          <pre role="region" aria-labelledby="cli-example-caption" tabindex="0"><code id="bootstrap-cmd"># macOS / Linux / WSL
+bash skills/harness-grill/scripts/bootstrap-harness.sh \
+  --target ./my-project --project my-project --topology 6 --autonomy balanced --adapters all
+
+# Windows PowerShell / CMD
+.\skills\harness-grill\scripts\harness.ps1 bootstrap --target .\my-project --project my-project --topology 6 --autonomy balanced --adapters all</code></pre>
         </figure>
       </div>
     </section>

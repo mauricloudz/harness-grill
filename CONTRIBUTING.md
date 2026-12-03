@@ -4,7 +4,7 @@ Thanks for helping make **Harness Grill** sharper, simpler, and more reliable ac
 
 ## Ground Rules
 
-1. **Keep it portable and dependency-free:** Scripts under `skills/harness-grill/scripts/` must run on macOS (Bash 3.2+) and Linux using only standard POSIX tools and Python 3 stdlib.
+1. **Keep it portable and dependency-free:** Scripts under `skills/harness-grill/scripts/` must run on macOS, Linux, and Windows (PowerShell/CMD/WSL) using Python 3 stdlib and thin OS wrappers.
 2. **Preserve SSOT + Thin Adapters:** Never duplicate role instructions or policies across `.agents/`, `.claude/`, and `.codex/`. Update templates or `sync-adapters.sh` instead.
 3. **Preserve the Senior Reviewer invariant:** Every topology must retain a fresh-context, read-only `senior-reviewer` on the top reasoning tier.
 

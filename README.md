@@ -90,35 +90,41 @@ flowchart LR
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
 | **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md` | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
-| **Deterministic Scripts** | `scripts/harness/{guard-pretool,verify,check-stop,sync-adapters,validate-verdict,smoke-test}.sh` | Multi-protocol hooks, stack-adaptive sensor, adapter generator, verdict validator, and smoke tests |
+| **Cursor *(optional)*** | `.cursor/rules/00-harness.mdc`, `.cursor/rules/role-*.mdc` | Always-on SSOT pointer + glob-scoped role rules (`--adapters all`) |
+| **Gemini CLI *(optional)*** | `GEMINI.md`, `.gemini/settings.json`, `.gemini/agents/*.md` | `@AGENTS.md` pointer, hooks, and `read_only: true` reviewer (`--adapters all`) |
+| **Cross-Platform Engine** | `scripts/harness/{harness.py,harness.cmd,harness.ps1,*.sh}` | Zero-dependency Python 3 core + Unix `.sh` & Windows `.cmd`/`.ps1` wrappers (`guard`, `stop`, `verify`, `sync`, `validate-verdict`, `doctor`, `upgrade`, `smoke-test`) |
 
 ---
 
-## Standalone CLI Usage (Optional)
+## Standalone CLI Usage (macOS, Linux & Windows)
 
-You can also run the bundled scripts directly without invoking an agent:
+All commands run natively on **macOS**, **Linux**, and **Windows (PowerShell / CMD / Git Bash / WSL)** using Python 3 stdlib only:
 
 ```bash
-# 1. Audit your machine and target repo
+# macOS / Linux / Git Bash / WSL
 bash skills/harness-grill/scripts/audit-env.sh /path/to/your-project
-
-# 2. Bootstrap a 6-role balanced harness directly
 bash skills/harness-grill/scripts/bootstrap-harness.sh \
-  --target /path/to/your-project \
-  --project my-app \
-  --topology 6 \
-  --autonomy balanced \
-  --max-cycles 3 \
-  --ponytail true
+  --target /path/to/your-project --project my-app --topology 6 \
+  --autonomy balanced --max-cycles 3 --ponytail true --adapters all
 
-# 3. Verify hooks, adapters, verdict validator, and schemas inside your project
 cd /path/to/your-project
+bash scripts/harness/doctor.sh
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
 
-# 4. Upgrade runtime scripts non-destructively later (preserves SPEC.md, TASKS.json, AUTONOMY.md)
+# Non-destructive upgrade later (preserves SPEC.md, TASKS.json, AUTONOMY.md)
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --dry-run
-bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project
+```
+
+```powershell
+# Windows (PowerShell / CMD)
+.\skills\harness-grill\scripts\harness.ps1 audit C:\path\to\your-project
+.\skills\harness-grill\scripts\harness.ps1 bootstrap --target C:\path\to\your-project --project my-app --topology 6 --autonomy balanced --adapters all
+
+cd C:\path\to\your-project
+.\scripts\harness\harness.ps1 doctor
+.\scripts\harness\harness.ps1 smoke-test
+.\scripts\harness\harness.ps1 verify --fast
 ```
 
 ---
@@ -126,10 +132,14 @@ bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-proj
 ## Self-Testing This Repository
 
 ```bash
+# macOS / Linux
 bash skills/harness-grill/scripts/smoke-test.sh --self-test
+
+# Windows (PowerShell / CMD)
+.\skills\harness-grill\scripts\harness.ps1 smoke-test --self-test
 ```
 
-This bootstraps temporary sandboxes for `3`, `4`, and `6` role topologies and verifies `sync-adapters.sh` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex `PreToolUse` & `Stop` protocols, immutable migration guards, and multi-tenant RLS checks.
+This bootstraps temporary sandboxes for `3`, `4`, and `6` role topologies (including optional **Cursor** and **Gemini CLI** adapters) and verifies `sync` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex/Gemini `PreToolUse` & `Stop` protocols (Unix + PowerShell guardrails), `validate-verdict`, `doctor` drift detection, non-destructive `upgrade`, immutable migration guards, and multi-tenant RLS checks.
 
 ---
 

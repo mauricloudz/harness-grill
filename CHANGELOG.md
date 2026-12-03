@@ -2,6 +2,17 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
+## [0.2.0] - 2026-12-03
+
+### Added
+- Native **Windows** support alongside macOS and Linux via a zero-dependency Python 3 core (`scripts/harness/harness.py`) plus native `harness.cmd` (CMD) and `harness.ps1` (PowerShell) wrappers, Windows PowerShell/CMD guardrails (`Remove-Item -Recurse -Force`, `iwr | iex`, `rd /s /q`, `C:\...\.env`), and OS-aware hook generation (`--os auto|unix|windows`).
+- `doctor` health diagnostic command (`doctor.sh` / `harness.ps1 doctor`) checking SSOT presence, JSON/TOML validity, Senior Reviewer read-only invariants, adapter drift detection, OS hook compatibility, executable permissions, and `PROGRESS.md` freshness (`--strict` and `--json` flags).
+- Optional thin adapters for **Cursor** (`.cursor/rules/*.mdc`) and **Gemini CLI** (`GEMINI.md`, `.gemini/settings.json`, `.gemini/agents/*.md`) generated from the same `.harness/` SSOT via `--adapters all`.
+- Multi-OS CI matrix running end-to-end self-tests on `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+
+### Changed
+- Refactored Unix `.sh` scripts into thin wrappers delegating to `harness.py` to eliminate duplicated logic across platforms.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

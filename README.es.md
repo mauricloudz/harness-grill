@@ -54,9 +54,12 @@ La entrevista se adapta automáticamente al idioma en que escribas y avanza **un
 
 ---
 
-## Uso Directo por CLI
+## Uso Directo por CLI (macOS, Linux y Windows)
+
+Todos los scripts corren nativamente en **macOS**, **Linux** y **Windows (PowerShell / CMD / Git Bash / WSL)** usando solo Python 3 estándar:
 
 ```bash
+# macOS / Linux / Git Bash / WSL
 bash skills/harness-grill/scripts/audit-env.sh /ruta/a/tu-proyecto
 
 bash skills/harness-grill/scripts/bootstrap-harness.sh \
@@ -65,17 +68,29 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --topology 6 \
   --autonomy balanced \
   --max-cycles 3 \
-  --ponytail true
+  --ponytail true \
+  --adapters all
 
-# Actualizar scripts en proyectos existentes sin sobrescribir SPEC.md, TASKS.json ni AUTONOMY.md
+# Diagnóstico y actualización no destructiva (preserva SPEC.md, TASKS.json y AUTONOMY.md)
+bash /ruta/a/tu-proyecto/scripts/harness/doctor.sh
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --dry-run
-bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto
+```
+
+```powershell
+# Windows (PowerShell / CMD)
+.\skills\harness-grill\scripts\harness.ps1 bootstrap --target C:\ruta\a\tu-proyecto --project mi-app --topology 6 --autonomy balanced --adapters all
+.\scripts\harness\harness.ps1 doctor
+.\scripts\harness\harness.ps1 smoke-test
 ```
 
 ## Validar este Repositorio
 
 ```bash
+# macOS / Linux
 bash skills/harness-grill/scripts/smoke-test.sh --self-test
+
+# Windows
+.\skills\harness-grill\scripts\harness.ps1 smoke-test --self-test
 ```
 
 ## Contribuir y Licencia
