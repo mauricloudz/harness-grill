@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate shell script syntax
+        run: |
+          for f in skills/harness-grill/scripts/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Lint shell scripts with shellcheck
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning skills/harness-grill/scripts/*.sh
+          fi
+
+      - name: Validate SKILL.md frontmatter, JSON schemas, and docs SEO
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          # 1. Validate SKILL.md frontmatter
+          skill = Path("skills/harness-grill/SKILL.md").read_text(encoding="utf-8")
+          m = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill, flags=re.DOTALL)
+          assert m, "SKILL.md missing YAML frontmatter"
+          fm = m.group(1)
+          assert re.search(r"^name:\s*harness-grill\s*$", fm, flags=re.M), "SKILL.md name must be harness-grill"
+          assert re.search(r"^description:\s*", fm, flags=re.M), "SKILL.md missing description"
+
+          # Ensure template project skills use .tmpl so skills CLI discovers only harness-grill
+          discovered = [str(p) for p in Path(".").rglob("SKILL.md")]
+          assert discovered == ["skills/harness-grill/SKILL.md"], f"Unexpected SKILL.md files: {discovered}"
+
+          # 2. Validate JSON files
+          for jf in Path(".").rglob("*.json"):
+              json.loads(jf.read_text(encoding="utf-8"))
+
+          # 3. Validate GitHub Pages SEO files
+          html = Path("docs/index.html").read_text(encoding="utf-8")
+          for token in [
+              'rel="canonical"',
+              'property="og:title"',
+              'property="og:image"',
+              'name="twitter:card"',
+              'application/ld+json',
+          ]:
+              assert token in html, f"docs/index.html missing SEO token: {token}"
+
+          # Validate JSON-LD blocks inside docs/index.html
+          ld_blocks = re.findall(
+              r'<script[^>]+type="application/ld\+json"[^>]*>(.*?)</script>',
+              html,
+              flags=re.DOTALL | re.IGNORECASE,
+          )
+          assert ld_blocks, "No JSON-LD block found in docs/index.html"
+          for block in ld_blocks:
+              json.loads(block)
+
+          assert Path("docs/robots.txt").is_file(), "Missing docs/robots.txt"
+          assert Path("docs/sitemap.xml").is_file(), "Missing docs/sitemap.xml"
+          assert Path("docs/assets/og-image.png").is_file(), "Missing docs/assets/og-image.png"
+          assert Path("docs/assets/logo-paint.png").is_file(), "Missing docs/assets/logo-paint.png"
+          print("All metadata, JSON, SKILL.md, and SEO checks passed.")
+          PY
+
+      - name: Run Harness Grill end-to-end self-test suite
+        run: bash skills/harness-grill/scripts/smoke-test.sh --self-test
