@@ -15,7 +15,7 @@ Follow this lifecycle for every task in `.harness/TASKS.json`:
 4. **HITL Check:** If the task touches a HITL gate from `.harness/AUTONOMY.md`, pause and request explicit human approval.
 5. **Deterministic Gate:** Run `bash scripts/harness/verify.sh --fast` during iteration and `bash scripts/harness/verify.sh --full` before review.
 6. **QA Gate (if applicable):** If UI or critical E2E flows changed and `qa-browser` is in the topology, run browser/E2E verification.
-7. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md`.
+7. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md` and validate its JSON output with `bash scripts/harness/validate-verdict.sh`.
 8. **Loop / Merge:**
    - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before human escalation).
    - If `APPROVE`: record `P2` findings in `.harness/TECH_DEBT.md`, merge to `main` with a concise Conventional Commit (zero AI co-authorship trailers), set task status to `done`, and update `.harness/PROGRESS.md`.

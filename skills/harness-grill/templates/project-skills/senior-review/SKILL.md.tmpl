@@ -17,8 +17,9 @@ Use this skill whenever a task branch passes `scripts/harness/verify.sh --full` 
    - The `T-XXX` JSON object from `.harness/TASKS.json`.
    - Relevant invariant sections from `.harness/SPEC.md`.
    - The full diff (`git diff main...HEAD`) and list of changed files.
-4. Require the output to conform strictly to `.harness/contracts/review-verdict.schema.json`.
-5. Apply the verdict:
+4. Validate the reviewer output deterministically via `bash scripts/harness/validate-verdict.sh` (accepts raw JSON or a fenced ` ```json ` block on stdin) against `.harness/contracts/review-verdict.schema.json`:
+   - Exit `1` = invalid schema or broken invariant (e.g., `APPROVE` with `P0`/`P1` or a `"fail"` check) → reject verdict and re-request clean structured output.
+   - Exit `3` = `BLOCKED` or `cycle >= {{MAX_REVIEW_CYCLES}}` → halt and escalate immediately to the human.
+5. Apply a valid exit `0` verdict:
    - `APPROVE`: log all `P2` findings into `.harness/TECH_DEBT.md` and proceed to merge.
    - `CHANGES_REQUESTED`: send `P0`/`P1` items back to the builder; increment cycle counter.
-   - `BLOCKED` or `cycle > {{MAX_REVIEW_CYCLES}}`: halt and escalate to the human with exact diff and unresolved findings.

@@ -166,7 +166,7 @@ done
 
 # 4. Copy deterministic runtime scripts
 mkdir -p "$TARGET_DIR/scripts/harness"
-for s in guard-pretool.sh verify.sh check-stop.sh sync-adapters.sh smoke-test.sh; do
+for s in guard-pretool.sh verify.sh check-stop.sh sync-adapters.sh validate-verdict.sh smoke-test.sh; do
   cp "$SCRIPT_DIR/$s" "$TARGET_DIR/scripts/harness/$s"
   chmod +x "$TARGET_DIR/scripts/harness/$s"
 done

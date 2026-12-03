@@ -35,6 +35,7 @@ run_project_suite() {
   local stop_hook="$repo/scripts/harness/check-stop.sh"
   local sync="$repo/scripts/harness/sync-adapters.sh"
   local verify="$repo/scripts/harness/verify.sh"
+  local validate_verdict="$repo/scripts/harness/validate-verdict.sh"
 
   # 1. Required SSOT + thin adapter files exist
   for req in \
@@ -52,7 +53,8 @@ run_project_suite() {
     ".claude/agents/senior-reviewer.md" \
     ".codex/config.toml" \
     ".codex/hooks.json" \
-    ".codex/agents/senior-reviewer.toml"; do
+    ".codex/agents/senior-reviewer.toml" \
+    "scripts/harness/validate-verdict.sh"; do
     [ -f "$repo/$req" ] || fail "missing required file: $req"
   done
   pass "all SSOT and thin adapter files exist"
@@ -165,7 +167,37 @@ PY
   [ "$rc" -eq 0 ] || fail "Codex Stop loop-guard failed: rc=$rc"
   pass "Stop hook loop-prevention verified across all 3 CLIs"
 
-  # 8. Deterministic verify.sh --fast passes
+  # 8. Deterministic Senior Reviewer verdict validator tests
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":1,"verdict":"APPROVE","checks":{"acceptance_criteria":"pass","security_and_boundaries":"pass","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[{"severity":"P2","file":"src/app.ts","line":12,"issue":"Minor naming tweak","recommendation":"Rename helper"}],"summary":"Clean implementation."}' | bash "$validate_verdict" --max-cycles 3 >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || fail "validate-verdict.sh rejected valid APPROVE with P2 (rc=$rc)"
+
+  rc=0
+  printf '```json\n{"task_id":"T-001","cycle":1,"verdict":"APPROVE","checks":{"acceptance_criteria":"pass","security_and_boundaries":"pass","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[],"summary":"Approved in markdown fence."}\n```\n' | bash "$validate_verdict" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || fail "validate-verdict.sh failed on markdown-fenced JSON (rc=$rc)"
+
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":1,"verdict":"APPROVE","checks":{"acceptance_criteria":"pass","security_and_boundaries":"pass","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[{"severity":"P1","file":"src/auth.ts","issue":"Missing validation","recommendation":"Validate body"}],"summary":"Bad approve"}' | bash "$validate_verdict" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "validate-verdict.sh allowed APPROVE with P1 finding (rc=$rc)"
+
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":1,"verdict":"APPROVE","checks":{"acceptance_criteria":"pass","security_and_boundaries":"fail","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[],"summary":"Bad approve with failed check"}' | bash "$validate_verdict" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "validate-verdict.sh allowed APPROVE with failed check (rc=$rc)"
+
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":1,"verdict":"CHANGES_REQUESTED","checks":{"acceptance_criteria":"pass","security_and_boundaries":"pass","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[],"summary":"No blockers"}' | bash "$validate_verdict" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "validate-verdict.sh allowed CHANGES_REQUESTED without P0/P1 (rc=$rc)"
+
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":3,"verdict":"CHANGES_REQUESTED","checks":{"acceptance_criteria":"fail","security_and_boundaries":"pass","error_handling_and_edge_cases":"pass","ponytail_simplicity":"pass"},"findings":[{"severity":"P1","file":"src/a.ts","issue":"Still broken","recommendation":"Fix logic"}],"summary":"Max cycles reached"}' | bash "$validate_verdict" --max-cycles 3 >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 3 ] || fail "validate-verdict.sh did not exit 3 on max cycle escalation (rc=$rc)"
+
+  rc=0
+  printf '%s\n' '{"task_id":"T-001","cycle":1,"verdict":"BLOCKED","checks":{"acceptance_criteria":"n/a","security_and_boundaries":"n/a","error_handling_and_edge_cases":"n/a","ponytail_simplicity":"n/a"},"findings":[],"summary":"Spec conflict"}' | bash "$validate_verdict" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 3 ] || fail "validate-verdict.sh did not exit 3 on BLOCKED verdict (rc=$rc)"
+  pass "validate-verdict.sh schema, P0/P1 invariants, markdown fence, and escalation exit codes"
+
+  # 9. Deterministic verify.sh --fast passes
   bash "$verify" --fast >/dev/null
   pass "verify.sh --fast passed"
 }
@@ -223,6 +255,22 @@ SQL
       fi
       rm -f "$proj_dir/supabase/migrations/0002_missing_rls.sql"
       pass "supabase RLS invariant catches missing ENABLE ROW LEVEL SECURITY"
+
+      # Test non-destructive upgrade-harness.sh (dry-run + real upgrade preserving user SSOT)
+      echo "CUSTOM_USER_SPEC_MARKER" >> "$proj_dir/.harness/SPEC.md"
+      echo "CUSTOM_USER_AUTONOMY_MARKER" >> "$proj_dir/.harness/AUTONOMY.md"
+      echo "# stale script" > "$proj_dir/scripts/harness/verify.sh"
+
+      bash "$SCRIPT_DIR/upgrade-harness.sh" --target "$proj_dir" --dry-run >/dev/null
+      grep -q "# stale script" "$proj_dir/scripts/harness/verify.sh" || fail "upgrade-harness.sh --dry-run modified files"
+
+      bash "$SCRIPT_DIR/upgrade-harness.sh" --target "$proj_dir" --update-skills >/dev/null
+      grep -q "CUSTOM_USER_SPEC_MARKER" "$proj_dir/.harness/SPEC.md" || fail "upgrade-harness.sh overwrote SPEC.md"
+      grep -q "CUSTOM_USER_AUTONOMY_MARKER" "$proj_dir/.harness/AUTONOMY.md" || fail "upgrade-harness.sh overwrote AUTONOMY.md"
+      if grep -q "# stale script" "$proj_dir/scripts/harness/verify.sh"; then
+        fail "upgrade-harness.sh failed to refresh scripts/harness/verify.sh"
+      fi
+      pass "upgrade-harness.sh dry-run and non-destructive upgrade preserve user SSOT"
     fi
 
     # Test Stop hook blocking on conservative profile (topo 3) when code changed without PROGRESS.md
