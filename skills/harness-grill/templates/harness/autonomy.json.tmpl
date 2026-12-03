@@ -11,7 +11,9 @@
     "git[[:space:]]+clean[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*d[a-zA-Z]*x",
     "(^|[[:space:]\"';])DROP[[:space:]]+(TABLE|DATABASE|SCHEMA)([[:space:]\"';]|$)",
     "(^|[[:space:]\"';])TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?[a-zA-Z0-9_.\"`]+",
-    "supabase[[:space:]]+db[[:space:]]+reset([^;&|]*)--linked"
+    "supabase[[:space:]]+db[[:space:]]+reset([^;&|]*)--linked",
+    "(curl|wget)[^;&|]*\\|[[:space:]]*(sh|bash|zsh)([[:space:]]|$)",
+    "base64[[:space:]]+(-d|-D|--decode)[^;&|]*\\|[[:space:]]*(sh|bash|zsh)([[:space:]]|$)"
   ],
   "ask_command_patterns": [
     "git[[:space:]]+push([[:space:]]|$)",

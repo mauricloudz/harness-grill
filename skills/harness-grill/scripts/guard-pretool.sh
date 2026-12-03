@@ -135,6 +135,8 @@ DEFAULT_POLICY = {
         r"(^|[\s\"\x27;])DROP\s+(TABLE|DATABASE|SCHEMA)([\s\"\x27;]|$)",
         r"(^|[\s\"\x27;])TRUNCATE\s+(TABLE\s+)?[a-zA-Z0-9_.\"`]+",
         r"supabase\s+db\s+reset([^;&|]*)--linked",
+        r"(curl|wget)[^;&|]*\|\s*(sh|bash|zsh)(\s|$)",
+        r"base64\s+(-d|-D|--decode)[^;&|]*\|\s*(sh|bash|zsh)(\s|$)",
     ],
     "ask_command_patterns": [
         r"git\s+push(\s|$)",
@@ -258,6 +260,31 @@ if command:
         rx = re.compile(convert_posix_classes(pat), re.IGNORECASE)
         if rx.search(command):
             emit("deny", f"Destructive command blocked by .harness/AUTONOMY.md policy (matched \x27{pat}\x27).")
+
+    # Git commit policy checks (no AI co-authorship trailers & Conventional Commits)
+    if re.search(r"(^|[;&|\s])git\s+commit(\s|$)", command):
+        git_policy = policy.get("git_policy") or {}
+        if git_policy.get("allow_ai_coauthorship") is False:
+            if re.search(
+                r"(co-authored-by\s*:.*(claude|anthropic|openai|codex|copilot|gemini|antigravity|cursor|aider|devin|bot|ai\b|noreply@anthropic\.com)|generated\s+(with|by)\s+(claude|codex|antigravity|ai))",
+                command,
+                re.IGNORECASE | re.DOTALL,
+            ):
+                emit("deny", "AI co-authorship trailers are disabled by .harness/autonomy.json (git_policy.allow_ai_coauthorship=false).")
+
+        if git_policy.get("conventional_commits") is True:
+            m_msg = re.search(r"(?:^|\s)-m\s+(?:\"([^\"]+)\"|\x27([^\x27]+)\x27)", command)
+            if m_msg:
+                raw_msg = (m_msg.group(1) or m_msg.group(2) or "").replace("\\n", "\n")
+                first_line = raw_msg.splitlines()[0].strip() if raw_msg else ""
+                if first_line and not re.match(
+                    r"^(feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert)(\([a-zA-Z0-9._/-]+\))?!?: .+",
+                    first_line,
+                ):
+                    emit(
+                        "deny",
+                        f"Commit message \x27{first_line}\x27 must follow Conventional Commits (e.g. \x27feat: add endpoint\x27).",
+                    )
 
     for pat in policy.get("ask_command_patterns", []):
         rx = re.compile(convert_posix_classes(pat), re.IGNORECASE)
