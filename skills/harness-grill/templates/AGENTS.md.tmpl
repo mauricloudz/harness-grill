@@ -28,6 +28,10 @@ At the start of every session on any CLI, read in this exact order before touchi
   - Use Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`) with short, concise descriptions.
   - Keep commit messages in the repository author's voice. Never append AI/agent co-authorship trailers.
 - **Autonomy & HITL:** Follow `.harness/AUTONOMY.md` strictly. Never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env`, `.env.local`, `*.pem`, `*.key`).
+- **Interactive User Prompts & HITL UX (`grill-me` invariant):** Every interview, design decision, review escalation, or HITL gate in `.harness/AUTONOMY.md` MUST be presented **one question at a time** with **2–4 multiple-choice options**, always placing the **`(Recommended)`** option **first** with a brief rationale (never ask decisions or gates in plain unguided text):
+  - **Google Antigravity:** Call `ask_question` (one question per call, unnumbered options, first option prefixed with `(Recommended)`).
+  - **Claude Code:** Call `AskUserQuestion` (one question at a time, `(Recommended)` option first).
+  - **OpenAI Codex / other CLIs without a native selector widget:** Present a clear numbered list with `(Recommended)` at `#1`, brief rationale, and an explicit open/free-text response option.
 - **Session handoff:** Before finishing any session, update `.harness/PROGRESS.md` with current branch, last commit, task progress, verification status, and exact next command.
 
 ---

@@ -42,7 +42,7 @@ Phase 3 generates both:
 
 ## Standard HITL Approval Gates
 
-Regardless of preset, agents pause and ask the human before:
+Regardless of preset, agents pause and ask the human **one question at a time** with multiple-choice options and **`(Recommended)` first** (via `ask_question` in Antigravity, `AskUserQuestion` in Claude Code, or a clear numbered list with an open response option in Codex/other CLIs without a native selector) before:
 1. Applying remote schema or security/RLS migrations.
 2. Adding new paid services, external APIs, or unapproved runtime dependencies.
 3. Pushing to remote branches (`git push`), deploying to production, or altering `.harness/SPEC.md` or `.harness/AUTONOMY.md`.

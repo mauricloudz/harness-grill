@@ -21,9 +21,13 @@ Turn a raw software idea (or existing repository) into a verified, tool-agnostic
 ## Global Operating Rules
 
 1. **Match the user's language:** Conduct every interview question, summary, and generated project document (`SPEC.md`, `AUTONOMY.md`, `PROGRESS.md`, etc.) in the language the user writes in, unless they explicitly request another language.
-2. **One question at a time (`grill-me` discipline):**
-   - Never dump a wall of 10 questions at once.
-   - Ask **one focused question per turn** with **2–4 concrete options** and mark one as **`(Recommended)`** with a one-line rationale.
+2. **Interactive one-question-at-a-time UX (`grill-me` invariant):**
+   - Applies to **every** interview question, design decision, approval gate (`Approval Gate 1`, `Approval Gate 2`), and HITL confirmation—never dump a wall of questions or ask confirmation/decision prompts in plain unguided prose.
+   - Ask **one focused question at a time** with **2–4 concrete multiple-choice options**, always placing the **`(Recommended)`** option **first** with a brief rationale.
+   - Always use the active CLI's native interactive selector when available:
+     - **Google Antigravity:** Call `ask_question` (one question per call, unnumbered options, first option prefixed with `(Recommended)` and brief rationale; omit an "Other" option since the UI adds one).
+     - **Claude Code:** Call `AskUserQuestion` (one question at a time, `(Recommended)` option first with brief rationale).
+     - **OpenAI Codex / other CLIs without a native selector widget:** Present a clear numbered list with the `(Recommended)` option at `#1`, brief rationale, and an explicit open/free-text response option.
    - Adapt each subsequent question based on previous answers; skip questions already answered by the user or detectable from the repository.
    - If the user works inside an existing codebase, inspect existing files (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `README.md`, `git log`) *before* asking redundant questions.
 3. **SSOT + Thin Adapters:** Never duplicate role instructions or policies across `.agents/`, `.claude/`, and `.codex/`. Edit only `.harness/` and regenerate adapters via `scripts/harness/sync-adapters.sh`.
@@ -65,32 +69,32 @@ Present a concise architecture summary and propose:
 - `.harness/SPEC.md` (derived from [templates/harness/SPEC.md.tmpl](./templates/harness/SPEC.md.tmpl))
 - `.harness/TASKS.json` (atomic tasks `T-001`, `T-002`, ... with owner role, dependencies, scope paths, verification command, and objective acceptance criteria, derived from [templates/harness/TASKS.json.tmpl](./templates/harness/TASKS.json.tmpl))
 
-**Approval Gate 1:** Ask the user to approve or adjust the spec and backlog before moving to Phase 2.
+**Approval Gate 1:** Confirm approval of the spec and backlog using the interactive selector invariant (one question, `(Recommended)` approve option first, plus options to adjust scope or re-grill) before moving to Phase 2.
 
 ---
 
 ## Phase 2 — Agnostic Harness Grill
 
-Read [references/topologies.md](./references/topologies.md) and [references/review-protocol.md](./references/review-protocol.md), then interview **one question at a time**:
+Read [references/topologies.md](./references/topologies.md) and [references/review-protocol.md](./references/review-protocol.md), then interview **one question at a time** via the active CLI's interactive selector (`(Recommended)` option first):
 
-1. **Role topology:**
+1. **Role topology** *(place the best-fitting preset first as `(Recommended)` based on Phase 1)*:
    - **3 roles (Lean):** `orchestrator` + `builder` + `senior-reviewer` *(best for CLIs, libraries, small apps)*
    - **4 roles (Balanced):** `orchestrator` + `builder` + `qa-browser` + `senior-reviewer` *(best for web apps with E2E flows)*
    - **6 roles (Specialist Team):** `orchestrator` + `frontend-ui` + `backend-db` + `ai-integrations` + `qa-browser` + `senior-reviewer` *(best for full-stack / AI / multi-tenant apps)*
    - **Custom:** User defines exact specialist roles (always retaining `orchestrator` + read-only `senior-reviewer`).
 2. **Anti-bloat / external skills integration:**
-   - Install **`DietrichGebert/ponytail`** (`npx skills add DietrichGebert/ponytail`) and wire its decision ladder into builder roles + `ponytail-review` into `senior-reviewer`? *(Recommended)*
+   - Install **`DietrichGebert/ponytail`** (`npx skills add DietrichGebert/ponytail`) and wire its decision ladder into builder roles + `ponytail-review` into `senior-reviewer`? *(Recommended — place first)* vs skip external anti-bloat skill.
    - Include any other domain skills (e.g. `modern-web-guidance`, database/RLS checklist, API contract skill)?
 3. **Review policy (`P0/P1/P2`) & escalation limit:**
    - `P0` (critical security/data-loss/broken build) and `P1` (functional bug/spec violation/severe bloat) block merge; `P2` logs to `.harness/TECH_DEBT.md`.
-   - Max Builder ↔ Senior Reviewer cycles before escalating to human: `2`, `3` *(Recommended)*, or `4`.
+   - Max Builder ↔ Senior Reviewer cycles before escalating to human: `3` *(Recommended — place first)*, `2`, or `4`.
 4. **Git workflow & commit conventions:**
-   - Branching: `feat/T-XXX` branches *(Recommended for sequential tasks)* vs `git worktree` per parallel task.
-   - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`) concise messages, and **zero AI co-authorship trailers** *(Recommended)* vs custom policy.
+   - Branching: `feat/T-XXX` branches *(Recommended for sequential tasks — place first)* vs `git worktree` per parallel task.
+   - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`) concise messages, and **zero AI co-authorship trailers** *(Recommended — place first)* vs custom policy.
 5. **QA verification pyramid:**
    - Confirm exact `--fast` checks (typecheck, lint, unit tests, migration/schema checks) and `--full` checks (production build, integration/Playwright E2E).
 6. **Base autonomy profile:**
-   - Preview the 3 presets in [references/autonomy-profiles.md](./references/autonomy-profiles.md) (`conservative`, `balanced` *(Recommended)*, `high-local`) so the user picks a starting point for Phase 3's formal permission sign-off.
+   - Preview the 3 presets in [references/autonomy-profiles.md](./references/autonomy-profiles.md) (`balanced` *(Recommended — place first)*, `conservative`, `high-local`) so the user picks a starting point for Phase 3's formal permission sign-off.
 
 ---
 
@@ -130,7 +134,7 @@ Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and 
 4. **Stop hook behavior (`check-stop.sh`):**
    - Warns or blocks session exit if `.harness/PROGRESS.md` is stale relative to modified files or current branch.
 
-**Approval Gate 2:** Do not materialize files until the user confirms or adjusts this contract.
+**Approval Gate 2:** Confirm this autonomy contract using the interactive selector invariant (one question, `(Recommended)` approve option first, plus options to change preset or adjust rules) before materializing any files.
 
 ### Step 3.3 — Materialize SSOT + Thin Adapters
 Once approved, run the bootstrap script (add `--adapters all` if the user also wants **Cursor** and **Gemini CLI** adapters in addition to Antigravity, Claude Code, and Codex):

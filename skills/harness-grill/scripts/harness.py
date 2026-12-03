@@ -1916,6 +1916,21 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                 run_project_suite(proj_dir)
                 engine = proj_dir / "scripts" / "harness" / "harness.py"
 
+                # Interactive HITL UX invariant on freshly bootstrapped templates
+                for check_rel in (
+                    "AGENTS.md",
+                    ".agents/skills/task-execution/SKILL.md",
+                    ".harness/roles/01-orchestrator.md",
+                    ".harness/AUTONOMY.md",
+                ):
+                    text = (proj_dir / check_rel).read_text(encoding="utf-8")
+                    for token in ("ask_question", "AskUserQuestion", "(Recommended)"):
+                        if token not in text:
+                            raise AssertionError(f"{check_rel} missing interactive HITL token: {token}")
+                    if "{{" in text:
+                        raise AssertionError(f"{check_rel} contains unexpanded template placeholder")
+                print("PASS: interactive HITL selector invariant present in bootstrapped SSOT templates")
+
                 if topo == "6":
                     run_capture(["git", "-C", str(proj_dir), "config", "user.name", "Test Runner"])
                     run_capture(["git", "-C", str(proj_dir), "config", "user.email", "test@example.com"])
@@ -1964,14 +1979,18 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     # Non-destructive upgrade + dry-run
                     spec_p = proj_dir / ".harness" / "SPEC.md"
                     autonomy_p = proj_dir / ".harness" / "AUTONOMY.md"
+                    skill_p = proj_dir / ".agents" / "skills" / "task-execution" / "SKILL.md"
                     spec_p.write_text(spec_p.read_text(encoding="utf-8") + "\nCUSTOM_USER_SPEC_MARKER\n", encoding="utf-8")
                     autonomy_p.write_text(autonomy_p.read_text(encoding="utf-8") + "\nCUSTOM_USER_AUTONOMY_MARKER\n", encoding="utf-8")
                     (proj_dir / "scripts" / "harness" / "verify.sh").write_text("# stale\n", encoding="utf-8")
+                    skill_p.write_text("# stale skill\n", encoding="utf-8")
 
                     if cmd_upgrade(argparse.Namespace(target=str(proj_dir), dry_run=True, update_skills=True, skip_smoke=False)) != 0:
                         raise AssertionError("upgrade --dry-run failed")
                     if "# stale" not in (proj_dir / "scripts" / "harness" / "verify.sh").read_text(encoding="utf-8"):
                         raise AssertionError("upgrade --dry-run modified files")
+                    if "# stale skill" not in skill_p.read_text(encoding="utf-8"):
+                        raise AssertionError("upgrade --dry-run modified project skills")
 
                     if cmd_upgrade(argparse.Namespace(target=str(proj_dir), dry_run=False, update_skills=True, skip_smoke=False)) != 0:
                         raise AssertionError("upgrade failed")
@@ -1981,6 +2000,12 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                         raise AssertionError("upgrade overwrote AUTONOMY.md")
                     if "# stale" in (proj_dir / "scripts" / "harness" / "verify.sh").read_text(encoding="utf-8"):
                         raise AssertionError("upgrade failed to refresh verify.sh")
+                    upgraded_skill = skill_p.read_text(encoding="utf-8")
+                    if "# stale skill" in upgraded_skill or "{{" in upgraded_skill:
+                        raise AssertionError("upgrade --update-skills failed to render task-execution/SKILL.md cleanly")
+                    for token in ("ask_question", "AskUserQuestion", "(Recommended)"):
+                        if token not in upgraded_skill:
+                            raise AssertionError(f"upgraded task-execution skill missing token: {token}")
                     print("PASS: upgrade dry-run and non-destructive refresh preserve user SSOT")
 
                 if topo == "3":

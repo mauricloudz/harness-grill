@@ -12,10 +12,13 @@ Follow this lifecycle for every task in `.harness/TASKS.json`:
 1. **Preflight:** Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the target task `T-XXX` in `.harness/TASKS.json`.
 2. **Branching:** Create `feat/T-XXX` from clean `main` (or a dedicated worktree if running disjoint parallel tasks).
 3. **Implementation:** Delegate to the task's `owner_role` (`.harness/roles/`). Apply minimal, clean code (`ponytail` ladder when enabled = `{{PONYTAIL_ENABLED}}`) strictly within `scope_paths`.
-4. **HITL Check:** If the task touches a HITL gate from `.harness/AUTONOMY.md`, pause and request explicit human approval.
+4. **HITL & Design Decision Gate:** Whenever the task touches a HITL gate from `.harness/AUTONOMY.md` or requires a design/scope decision from the human, pause and ask **one question at a time** with **2–4 multiple-choice options** and **`(Recommended)` first** (plus a brief rationale) using the CLI's native interactive selector—never plain unguided text:
+   - **Google Antigravity:** `ask_question` (one question per call, unnumbered options, `(Recommended)` first).
+   - **Claude Code:** `AskUserQuestion` (one question at a time, `(Recommended)` first).
+   - **OpenAI Codex / CLIs without a native selector:** clear numbered list with `(Recommended)` at `#1`, brief rationale, and a free-text response option.
 5. **Deterministic Gate:** Run `bash scripts/harness/verify.sh --fast` during iteration and `bash scripts/harness/verify.sh --full` before review.
 6. **QA Gate (if applicable):** If UI or critical E2E flows changed and `qa-browser` is in the topology, run browser/E2E verification.
 7. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md` and validate its JSON output with `bash scripts/harness/validate-verdict.sh`.
 8. **Loop / Merge:**
-   - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before human escalation).
+   - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before escalating to the human using the interactive selector rule in Step 4).
    - If `APPROVE`: record `P2` findings in `.harness/TECH_DEBT.md`, merge to `main` with a concise Conventional Commit (zero AI co-authorship trailers), set task status to `done`, and update `.harness/PROGRESS.md`.

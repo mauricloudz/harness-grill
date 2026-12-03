@@ -19,7 +19,7 @@ Use this skill whenever a task branch passes `scripts/harness/verify.sh --full` 
    - The full diff (`git diff main...HEAD`) and list of changed files.
 4. Validate the reviewer output deterministically via `bash scripts/harness/validate-verdict.sh` (accepts raw JSON or a fenced ` ```json ` block on stdin) against `.harness/contracts/review-verdict.schema.json`:
    - Exit `1` = invalid schema or broken invariant (e.g., `APPROVE` with `P0`/`P1` or a `"fail"` check) → reject verdict and re-request clean structured output.
-   - Exit `3` = `BLOCKED` or `cycle >= {{MAX_REVIEW_CYCLES}}` → halt and escalate immediately to the human.
+   - Exit `3` = `BLOCKED` or `cycle >= {{MAX_REVIEW_CYCLES}}` → halt and escalate immediately to the human (one question at a time via the interactive selector rule in `AGENTS.md` / `task-execution`).
 5. Apply a valid exit `0` verdict:
    - `APPROVE`: log all `P2` findings into `.harness/TECH_DEBT.md` and proceed to merge.
    - `CHANGES_REQUESTED`: send `P0`/`P1` items back to the builder; increment cycle counter.

@@ -22,7 +22,7 @@ Enforced deterministically across Antigravity, Claude Code, and Codex:
 - Git commit policy violations when configured in `.harness/autonomy.json`: AI co-authorship trailers (`Co-Authored-By:` for agents) or non-Conventional Commit messages.
 
 ## 3. Mandatory Human-in-the-Loop (HITL) Gates
-Agents must pause and request explicit human confirmation before:
+Agents must pause and request explicit human confirmation—**one question at a time** with multiple-choice options and **`(Recommended)` first** (using `ask_question` in Antigravity, `AskUserQuestion` in Claude Code, or a numbered list with a free-text option in Codex/CLIs without a native selector, per `AGENTS.md`)—before:
 1. Applying schema or security/RLS migrations against remote environments.
 2. Installing new runtime dependencies or provisioning paid third-party services.
 3. Running `git push` to remote repositories or deploying to staging/production.
