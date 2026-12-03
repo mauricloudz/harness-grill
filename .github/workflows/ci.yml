@@ -11,7 +11,12 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    name: Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,43 +26,45 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate shell script syntax
+      - name: Validate Python syntax
+        shell: bash
+        run: python -m py_compile skills/harness-grill/scripts/harness.py
+
+      - name: Validate Unix shell scripts
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           for f in skills/harness-grill/scripts/*.sh; do
             bash -n "$f"
           done
-
-      - name: Lint shell scripts with shellcheck
-        run: |
           if command -v shellcheck >/dev/null 2>&1; then
             shellcheck -S warning skills/harness-grill/scripts/*.sh
           fi
 
-      - name: Validate SKILL.md frontmatter, JSON schemas, and docs SEO
+      - name: Validate SKILL.md frontmatter, JSON schemas, SECURITY.md, and docs SEO
+        shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import json
           import re
-          import sys
           from pathlib import Path
 
           # 1. Validate SKILL.md frontmatter
           skill = Path("skills/harness-grill/SKILL.md").read_text(encoding="utf-8")
-          m = re.match(r"^---\s*\n(.*?)\n---\s*\n", skill, flags=re.DOTALL)
+          m = re.match(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", skill, flags=re.DOTALL)
           assert m, "SKILL.md missing YAML frontmatter"
           fm = m.group(1)
           assert re.search(r"^name:\s*harness-grill\s*$", fm, flags=re.M), "SKILL.md name must be harness-grill"
           assert re.search(r"^description:\s*", fm, flags=re.M), "SKILL.md missing description"
 
-          # Ensure template project skills use .tmpl so skills CLI discovers only harness-grill
-          discovered = [str(p) for p in Path(".").rglob("SKILL.md")]
+          discovered = [p.as_posix() for p in Path(".").rglob("SKILL.md")]
           assert discovered == ["skills/harness-grill/SKILL.md"], f"Unexpected SKILL.md files: {discovered}"
 
           # 2. Validate JSON files
           for jf in Path(".").rglob("*.json"):
               json.loads(jf.read_text(encoding="utf-8"))
 
-          # 3. Validate GitHub Pages SEO files
+          # 3. Validate GitHub Pages SEO & security files
           html = Path("docs/index.html").read_text(encoding="utf-8")
           for token in [
               'http-equiv="Content-Security-Policy"',
@@ -71,8 +78,10 @@ jobs:
               assert token in html, f"docs/index.html missing SEO/security token: {token}"
 
           assert Path("SECURITY.md").is_file(), "Missing SECURITY.md"
+          assert Path("skills/harness-grill/scripts/harness.py").is_file(), "Missing harness.py"
+          assert Path("skills/harness-grill/scripts/harness.cmd").is_file(), "Missing harness.cmd"
+          assert Path("skills/harness-grill/scripts/harness.ps1").is_file(), "Missing harness.ps1"
 
-          # Validate JSON-LD blocks inside docs/index.html
           ld_blocks = re.findall(
               r'<script[^>]+type="application/ld\+json"[^>]*>(.*?)</script>',
               html,
@@ -86,8 +95,21 @@ jobs:
           assert Path("docs/sitemap.xml").is_file(), "Missing docs/sitemap.xml"
           assert Path("docs/assets/og-image.png").is_file(), "Missing docs/assets/og-image.png"
           assert Path("docs/assets/logo-paint.png").is_file(), "Missing docs/assets/logo-paint.png"
-          print("All metadata, JSON, SKILL.md, and SEO checks passed.")
+          print("All metadata, JSON, SKILL.md, security, and SEO checks passed.")
           PY
 
-      - name: Run Harness Grill end-to-end self-test suite
-        run: bash skills/harness-grill/scripts/smoke-test.sh --self-test
+      - name: Run Harness Grill end-to-end self-test suite (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash skills/harness-grill/scripts/audit-env.sh . --json >/dev/null
+          bash skills/harness-grill/scripts/smoke-test.sh --self-test
+
+      - name: Run Harness Grill end-to-end self-test suite (Windows CMD & PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & .\skills\harness-grill\scripts\harness.ps1 audit . --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmd /c "skills\harness-grill\scripts\harness.cmd smoke-test --self-test"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
