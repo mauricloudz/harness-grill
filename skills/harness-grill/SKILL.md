@@ -99,10 +99,14 @@ Read [references/topologies.md](./references/topologies.md) and [references/revi
 Read [references/autonomy-profiles.md](./references/autonomy-profiles.md) and [references/tool-adapters.md](./references/tool-adapters.md).
 
 ### Step 3.1 — Audit Local Environment
-Run the portable audit script bundled with this skill:
+Run the portable audit script bundled with this skill (works natively on macOS, Linux, and Windows):
 
 ```bash
+# macOS / Linux / Git Bash / WSL
 bash "<SKILL_DIR>/scripts/audit-env.sh" "<TARGET_REPO_DIR>"
+
+# Windows PowerShell / CMD
+python "<SKILL_DIR>\scripts\harness.py" audit "<TARGET_REPO_DIR>"
 ```
 
 Inspect and briefly report:
@@ -129,34 +133,46 @@ Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and 
 **Approval Gate 2:** Do not materialize files until the user confirms or adjusts this contract.
 
 ### Step 3.3 — Materialize SSOT + Thin Adapters
-Once approved, run the bootstrap script (or write the rendered files directly if custom edits are needed):
+Once approved, run the bootstrap script (add `--adapters all` if the user also wants **Cursor** and **Gemini CLI** adapters in addition to Antigravity, Claude Code, and Codex):
 
 ```bash
+# macOS / Linux / Git Bash / WSL
 bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
   --target "<TARGET_REPO_DIR>" \
   --project "<PROJECT_NAME>" \
   --topology "<3|4|6>" \
   --autonomy "<conservative|balanced|high-local>" \
   --max-cycles "<3>" \
-  --ponytail "<true|false>"
+  --ponytail "<true|false>" \
+  --adapters "antigravity,claude,codex"
+
+# Windows PowerShell / CMD
+& "<SKILL_DIR>\scripts\harness.ps1" bootstrap --target "<TARGET_REPO_DIR>" --project "<PROJECT_NAME>" --topology "<3|4|6>" --autonomy "<conservative|balanced|high-local>" --max-cycles "<3>" --ponytail "<true|false>"
 ```
 
 Then populate the project-specific content agreed in Phases 1–3:
 - Fill `.harness/SPEC.md`, `.harness/TASKS.json`, `.harness/AUTONOMY.md`, `.harness/autonomy.json`, `.harness/PROGRESS.md`, `.harness/DECISIONS.md`, and project-specific domain checks in `.harness/roles/06-senior-reviewer.md` and `.harness/contracts/review-verdict.schema.json`.
 - If the user chose `DietrichGebert/ponytail`, install it into the project (e.g. `npx skills add DietrichGebert/ponytail --skill ponytail -y` inside the target repo, or vendor into `.agents/skills/ponytail/SKILL.md` if offline).
-- Run `bash scripts/harness/sync-adapters.sh` inside `<TARGET_REPO_DIR>` so every thin adapter is regenerated cleanly from `.harness/`:
+- Run `bash scripts/harness/sync-adapters.sh` (or `scripts\harness\harness.cmd sync` on Windows) inside `<TARGET_REPO_DIR>` so every thin adapter is regenerated cleanly from `.harness/`:
   - `AGENTS.md` (SSOT root instructions)
-  - `CLAUDE.md` (Thin pointer `@AGENTS.md` + `.harness/` index)
-  - `.agents/hooks.json` & `.agents/skills/` (Antigravity + Agent Skills open standard)
-  - `.claude/settings.json` & `.claude/agents/*.md` (Claude Code)
+  - `CLAUDE.md`, `.claude/settings.json` & `.claude/agents/*.md` (Claude Code)
+  - `.agents/hooks.json` & `.agents/skills/` (Google Antigravity + Agent Skills open standard)
   - `.codex/config.toml`, `.codex/hooks.json` & `.codex/agents/*.toml` (OpenAI Codex)
+  - Optional: `.cursor/rules/*.mdc` (Cursor) and `GEMINI.md` + `.gemini/` (Gemini CLI)
 
 ### Step 3.4 — Deterministic Verification & Handoff to `T-001`
 Run the bundled verification suite inside `<TARGET_REPO_DIR>`:
 
 ```bash
+# macOS / Linux
+bash scripts/harness/doctor.sh
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
+
+# Windows (CMD / PowerShell)
+scripts\harness\harness.cmd doctor
+scripts\harness\harness.cmd smoke-test
+scripts\harness\harness.cmd verify --fast
 ```
 
 Confirm all smoke tests pass (Antigravity `PreToolUse`/`Stop`, Claude Code `PreToolUse`/`Stop`, Codex `PreToolUse`/`Stop`, and `sync-adapters.sh` idempotency).

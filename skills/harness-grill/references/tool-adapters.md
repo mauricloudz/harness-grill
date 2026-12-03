@@ -51,10 +51,36 @@ Harness Grill maintains one Source of Truth in `AGENTS.md` and `.harness/`, and 
 
 ---
 
+## 4. Cursor (Optional Adapter)
+
+Enable with `--adapters all` or `"adapters": ["antigravity", "claude", "codex", "cursor"]` in `.harness/autonomy.json`:
+- `.cursor/rules/00-harness.mdc`: `alwaysApply: true` pointer to `AGENTS.md` and `.harness/`.
+- `.cursor/rules/role-<id>.mdc`: Scoped role rules generated from `.harness/roles/*.md` with `globs` derived from `write_paths`.
+
+---
+
+## 5. Gemini CLI (Optional Adapter)
+
+Enable with `--adapters all` or include `"gemini"` in `.harness/autonomy.json`:
+- `GEMINI.md`: Thin pointer `@AGENTS.md`.
+- `.gemini/settings.json`: `PreToolUse` and `Stop` hooks invoking the same `guard` and `stop` commands.
+- `.gemini/agents/<role-id>.md`: Subagent files generated from `.harness/roles/*.md` (`read_only: true` on `senior-reviewer`).
+
+---
+
+## Cross-Platform Hook Execution (macOS, Linux & Windows)
+
+- Core logic runs in Python 3 stdlib (`scripts/harness/harness.py`) with zero third-party packages.
+- On **macOS / Linux / WSL / Git Bash**, `sync-adapters.sh` emits `.sh` hook wrappers.
+- On **Windows (CMD / PowerShell)**, `harness.cmd sync` (or `--os windows`) emits `harness.cmd` hook commands that resolve `py -3`, `python`, or `python3` safely without hitting the Microsoft Store stub.
+- Run `doctor` (`bash scripts/harness/doctor.sh` or `scripts\harness\harness.cmd doctor`) anytime to detect OS hook mismatch or adapter drift.
+
+---
+
 ## Multi-Protocol Auto-Detection in Shared Scripts
 
-Both `guard-pretool.sh` and `check-stop.sh` inspect incoming `stdin` JSON + environment variables to detect the active host automatically:
+Both `guard` and `stop` inspect incoming `stdin` JSON + environment variables to detect the active host automatically:
 
 1. Presence of `toolCall` or `hookEventName` (camelCase) → **Antigravity protocol**.
-2. Presence of `CLAUDE_PROJECT_DIR` or `CLAUDE_CODE` env var (or `hook_event_name` with Claude tool names) → **Claude Code protocol**.
-3. Fallback with `tool_name` / `session_id` → **Codex protocol**.
+2. Presence of `CLAUDE_PROJECT_DIR` or `CLAUDE_CODE` env var → **Claude Code protocol**.
+3. `--host gemini` or fallback with `tool_name` / `session_id` → **Codex / Gemini CLI protocol** (`exit 2` + `stderr`).

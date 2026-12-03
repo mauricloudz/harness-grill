@@ -14,8 +14,8 @@
 
 ## 2. Hard-Blocked Actions (`PreToolUse` Automatic Deny)
 Enforced deterministically across Antigravity, Claude Code, and Codex:
-- Destructive shell commands: `rm -rf /`, `rm -rf ~`, `rm -rf .git`, `git push --force` / `-f`, `git reset --hard`, `git clean -fdx`.
-- Remote shell pipe execution: `curl ... | sh/bash`, `wget ... | sh/bash`, `base64 -d | sh/bash`.
+- Destructive shell commands (Unix & Windows): `rm -rf /`, `rm -rf ~`, `rm -rf .git`, `Remove-Item -Recurse -Force C:\`, `rd /s /q C:\`, `Format-Volume`, `git push --force` / `-f`, `git reset --hard`, `git clean -fdx`.
+- Remote shell pipe execution: `curl/wget ... | sh/bash`, `base64 -d | sh/bash`, `iwr/irm ... | iex`, `certutil -urlcache`.
 - Destructive SQL/database operations: `DROP TABLE`, `DROP DATABASE`, `TRUNCATE`, `supabase db reset --linked`.
 - Secret access/edits: `.env`, `.env.local`, `.env.production`, `.env.staging`, `*.pem`, `*.key`, `id_rsa` (`.env.example` is allowed).
 - Editing already-committed SQL migration files on `main` (always add a new migration file instead).

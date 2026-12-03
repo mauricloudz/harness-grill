@@ -3,6 +3,7 @@
   "max_review_cycles": {{MAX_REVIEW_CYCLES}},
   "protect_committed_migrations": true,
   "stop_hook_mode": "{{STOP_HOOK_MODE}}",
+  "adapters": {{ADAPTERS_JSON}},
   "deny_command_patterns": [
     "(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*r[a-zA-Z]*f[[:space:]]+(/|~|/\\*|\\.git)([[:space:]]|$)",
     "(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*r[[:space:]]+(/|~|/\\*|\\.git)([[:space:]]|$)",
@@ -13,7 +14,13 @@
     "(^|[[:space:]\"';])TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?[a-zA-Z0-9_.\"`]+",
     "supabase[[:space:]]+db[[:space:]]+reset([^;&|]*)--linked",
     "(curl|wget)[^;&|]*\\|[[:space:]]*(sh|bash|zsh)([[:space:]]|$)",
-    "base64[[:space:]]+(-d|-D|--decode)[^;&|]*\\|[[:space:]]*(sh|bash|zsh)([[:space:]]|$)"
+    "base64[[:space:]]+(-d|-D|--decode)[^;&|]*\\|[[:space:]]*(sh|bash|zsh)([[:space:]]|$)",
+    "(^|[;&|[:space:]])(rd|rmdir)[[:space:]]+/[sq][[:space:]]+/[sq][[:space:]]+([a-zA-Z]:\\\\|\\\\|\\.git)([[:space:]]|$)",
+    "(^|[;&|[:space:]])del[[:space:]]+/[fsq][^\\n]*[[:space:]]+([a-zA-Z]:\\\\|\\\\)([[:space:]]|$)",
+    "Remove-Item\\b[^\\n]*-(Recurse|Force)[^\\n]*-(Force|Recurse)[^\\n]*([a-zA-Z]:\\\\|/|~|\\.git)([[:space:]]|$)",
+    "(^|[;&|[:space:]])Format-Volume([[:space:]]|$)",
+    "(iwr|irm|Invoke-WebRequest|Invoke-RestMethod)[^;&|]*\\|[[:space:]]*(iex|Invoke-Expression)([[:space:]]|$)",
+    "certutil[[:space:]]+-urlcache"
   ],
   "ask_command_patterns": [
     "git[[:space:]]+push([[:space:]]|$)",
