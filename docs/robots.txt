@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mauricloudz.github.io/harness-grill/sitemap.xml

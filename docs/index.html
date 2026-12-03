@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Harness Grill — Agnostic Agentic Harness for Antigravity, Claude Code &amp; Codex</title>
+  <meta name="description" content="Open-source 3-phase meta-skill that grills any software idea into SPEC.md, TASKS.json, and a verified SSOT + Thin Adapters agentic harness for Google Antigravity, Claude Code, and OpenAI Codex.">
+  <meta name="keywords" content="harness grill, agentic harness, Google Antigravity, Claude Code, OpenAI Codex, AGENTS.md, agent skills, grill-me, PreToolUse hooks, deterministic guardrails, senior reviewer">
+  <meta name="author" content="Mauricio Poblete">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://mauricloudz.github.io/harness-grill/">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Harness Grill">
+  <meta property="og:title" content="Harness Grill — Grill Your Idea, Forge an Agnostic Agentic Harness">
+  <meta property="og:description" content="Portable open-source meta-skill for Google Antigravity, Claude Code, and OpenAI Codex with customizable autonomy, 3/4/6 role topologies, a mandatory read-only Senior Reviewer, and deterministic hooks.">
+  <meta property="og:url" content="https://mauricloudz.github.io/harness-grill/">
+  <meta property="og:image" content="https://mauricloudz.github.io/harness-grill/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="MS Paint window showing the Harness Grill logo, supported CLIs, and install command">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Harness Grill — Agnostic Agentic Harness Meta-Skill">
+  <meta name="twitter:description" content="Grill any software idea into SPEC.md, TASKS.json, AUTONOMY.md, and SSOT + Thin Adapters for Antigravity, Claude Code, and Codex.">
+  <meta name="twitter:image" content="https://mauricloudz.github.io/harness-grill/assets/og-image.png">
+  <meta name="twitter:image:alt" content="MS Paint window showing the Harness Grill logo and install command">
+
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Harness Grill",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Linux, Windows WSL",
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://mauricloudz.github.io/harness-grill/",
+        "codeRepository": "https://github.com/mauricloudz/harness-grill",
+        "image": "https://mauricloudz.github.io/harness-grill/assets/og-image.png",
+        "description": "Portable open-source meta-skill that grills any software idea into SPEC.md, TASKS.json, and a verified SSOT + Thin Adapters agentic harness for Google Antigravity, Claude Code, and OpenAI Codex.",
+        "author": {
+          "@type": "Person",
+          "name": "Mauricio Poblete",
+          "url": "https://github.com/mauricloudz"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Which AI coding CLIs does Harness Grill support?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Harness Grill supports Google Antigravity, Claude Code, and OpenAI Codex simultaneously through a Single Source of Truth in AGENTS.md and .harness/, plus generated thin adapters for each CLI."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Harness Grill keep agents from breaking files or leaking secrets?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Phase 3 negotiates an explicit AUTONOMY.md contract and enforces it through multi-protocol PreToolUse and Stop shell hooks that block destructive commands, protect .env and private key files, prevent edits to committed SQL migrations, and pause at Human-in-the-Loop gates."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What makes the Senior Reviewer invariant mandatory?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Every topology (3, 4, or 6 roles) includes a Senior Reviewer running in a fresh context with read-only permissions on the highest reasoning model tier, outputting a schema-validated P0/P1/P2 JSON verdict before merge."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Harness Grill home">
+        <img src="./assets/logo-paint.png" alt="" width="40" height="40" class="brand-icon">
+        <span>Harness Grill</span>
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav-list" role="list">
+          <li><a href="#phases">3 Phases</a></li>
+          <li><a href="#architecture">SSOT Adapters</a></li>
+          <li><a href="#topologies">Topologies</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="https://github.com/mauricloudz/harness-grill" class="nav-cta">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Open-Source Agentic Meta-Skill • MIT</p>
+          <h1>Put your raw idea on the grill. Forge an agnostic agentic harness.</h1>
+          <p class="lead">
+            One portable skill that interviews your software idea into a sharp <code>SPEC.md</code> and atomic
+            <code>TASKS.json</code>, negotiates explicit autonomy rules, and materializes a verified
+            <strong>SSOT + Thin Adapters</strong> workspace for <strong>Google Antigravity</strong>,
+            <strong>Claude Code</strong>, and <strong>OpenAI Codex</strong>.
+          </p>
+
+          <div class="install-box">
+            <pre role="region" aria-label="Universal install command" tabindex="0"><code id="install-cmd">npx skills add mauricloudz/harness-grill</code></pre>
+            <button type="button" class="btn-copy" data-copy-target="install-cmd">Copy</button>
+          </div>
+
+          <div class="hero-actions">
+            <a href="https://github.com/mauricloudz/harness-grill" class="btn-primary">View Repository</a>
+            <a href="https://github.com/mauricloudz/harness-grill/blob/main/README.es.md" class="btn-secondary" hreflang="es">Leer en Español</a>
+          </div>
+
+          <ul class="cli-pills" role="list" aria-label="Supported agent CLIs">
+            <li>Google Antigravity</li>
+            <li>Claude Code</li>
+            <li>OpenAI Codex</li>
+          </ul>
+        </div>
+
+        <figure class="hero-art">
+          <img
+            src="./assets/logo-paint.png"
+            alt="Minimalist meme illustration of a confident, smiling dog collar with a bone tag and leash grilling over a charcoal kettle barbecue"
+            width="360"
+            height="360"
+            fetchpriority="high"
+            class="pixel-logo"
+          >
+          <figcaption>Medium-rare specs. Well-done deterministic guardrails.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="phases">
+      <div class="container">
+        <h2>From Raw Idea to Verified <code>T-001</code> in 3 Phases</h2>
+        <p class="section-intro">
+          Inspired by relentless one-question-at-a-time interviewing, Harness Grill eliminates prompt drift before your first line of application code.
+        </p>
+
+        <ol class="phase-grid">
+          <li class="card">
+            <span class="step-badge">Phase 1</span>
+            <h3>Idea &amp; Planning Grill</h3>
+            <p>
+              Asks one sharp question at a time (with a recommended option) across business goal, MVP vs later phases,
+              architecture, security/privacy constraints, and risks. Outputs <code>.harness/SPEC.md</code> and an atomic
+              <code>.harness/TASKS.json</code> backlog for approval.
+            </p>
+          </li>
+          <li class="card">
+            <span class="step-badge">Phase 2</span>
+            <h3>Agnostic Harness Grill</h3>
+            <p>
+              Configures your role topology (3, 4, or 6 roles), optional <code>DietrichGebert/ponytail</code> anti-bloat
+              ladder, <code>P0/P1/P2</code> review policy with cycle escalation cap, Git workflow, and QA verification pyramid.
+            </p>
+          </li>
+          <li class="card">
+            <span class="step-badge">Phase 3</span>
+            <h3>Audit, Autonomy &amp; Materialization</h3>
+            <p>
+              Audits your machine, records explicit permissions and HITL gates in <code>.harness/AUTONOMY.md</code>,
+              generates thin adapters for Antigravity, Claude Code, and Codex, and runs deterministic smoke tests so you start
+              <code>T-001</code> cleanly.
+            </p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="architecture">
+      <div class="container">
+        <h2>One Source of Truth. Three Native Adapters.</h2>
+        <p class="section-intro">
+          Switch between Antigravity, Claude Code, and Codex mid-sprint without losing project memory, roles, or safety hooks.
+        </p>
+
+        <div class="table-wrap" role="region" aria-labelledby="adapter-table-caption" tabindex="0">
+          <table>
+            <caption id="adapter-table-caption">Mapping between SSOT harness files and generated CLI adapters</caption>
+            <thead>
+              <tr>
+                <th scope="col">Target</th>
+                <th scope="col">Generated / Shared Files</th>
+                <th scope="col">Enforced Contract</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">SSOT (Edit Here)</th>
+                <td><code>AGENTS.md</code>, <code>.harness/*</code>, <code>.agents/skills/*</code></td>
+                <td>Specs, atomic tasks, handoff log, ADRs, autonomy policy, canonical roles</td>
+              </tr>
+              <tr>
+                <th scope="row">Google Antigravity</th>
+                <td><code>.agents/hooks.json</code></td>
+                <td>CamelCase <code>PreToolUse</code> (<code>allow</code>/<code>ask</code>/<code>deny</code>) &amp; loop-safe <code>Stop</code> hooks</td>
+              </tr>
+              <tr>
+                <th scope="row">Claude Code</th>
+                <td><code>CLAUDE.md</code>, <code>.claude/settings.json</code>, <code>.claude/agents/*.md</code></td>
+                <td><code>@AGENTS.md</code> pointer, secret denylist, structured <code>permissionDecision</code>, read-only <code>opus</code> reviewer</td>
+              </tr>
+              <tr>
+                <th scope="row">OpenAI Codex</th>
+                <td><code>.codex/config.toml</code>, <code>.codex/hooks.json</code>, <code>.codex/agents/*.toml</code></td>
+                <td>Sandbox &amp; approval policy, exit-2 blocking hooks, <code>read-only</code> TOML reviewer</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <figure class="code-figure">
+          <figcaption id="cli-example-caption">Bootstrap directly from any terminal (zero extra dependencies):</figcaption>
+          <pre role="region" aria-labelledby="cli-example-caption" tabindex="0"><code id="bootstrap-cmd">bash skills/harness-grill/scripts/bootstrap-harness.sh \
+  --target ./my-project \
+  --project my-project \
+  --topology 6 \
+  --autonomy balanced \
+  --max-cycles 3 \
+  --ponytail true</code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="topologies">
+      <div class="container">
+        <h2>Role Topologies &amp; The Senior Reviewer Invariant</h2>
+        <p class="section-intro">
+          Start lean or deploy a full specialist roster. Every preset enforces a fresh-context, read-only <strong>Senior Reviewer</strong> on the highest reasoning tier.
+        </p>
+
+        <div class="topo-grid">
+          <article class="card">
+            <h3>3 Roles — Lean</h3>
+            <p class="meta">CLIs, libraries, small apps</p>
+            <ul>
+              <li><code>orchestrator</code></li>
+              <li><code>builder</code></li>
+              <li><code>senior-reviewer</code> (read-only)</li>
+            </ul>
+          </article>
+          <article class="card card-featured">
+            <h3>4 Roles — Balanced</h3>
+            <p class="meta">Web apps &amp; APIs with E2E flows</p>
+            <ul>
+              <li><code>orchestrator</code></li>
+              <li><code>builder</code></li>
+              <li><code>qa-browser</code></li>
+              <li><code>senior-reviewer</code> (read-only)</li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>6 Roles — Specialist Team</h3>
+            <p class="meta">Multi-tenant SaaS &amp; AI systems</p>
+            <ul>
+              <li><code>orchestrator</code></li>
+              <li><code>frontend-ui</code> &amp; <code>backend-db</code></li>
+              <li><code>ai-integrations</code> &amp; <code>qa-browser</code></li>
+              <li><code>senior-reviewer</code> (read-only)</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="faq">
+      <div class="container">
+        <h2 id="faq-heading">Frequently Asked Questions</h2>
+        <div class="faq-list">
+          <details name="faq" open>
+            <summary>Does Harness Grill force a specific language or framework?</summary>
+            <p>
+              No. <code>verify.sh</code> auto-detects Node/TypeScript, Python, Go, Rust, and Supabase SQL migrations—or reads
+              your custom <code>.harness/verify.config.json</code>. The grill interview also runs automatically in whatever human
+              language you speak.
+            </p>
+          </details>
+          <details name="faq">
+            <summary>How do hooks work across Antigravity, Claude Code, and Codex?</summary>
+            <p>
+              <code>scripts/harness/guard-pretool.sh</code> and <code>scripts/harness/check-stop.sh</code> speak all three
+              protocols natively and read the exact same <code>.harness/autonomy.json</code> ruleset. Run
+              <code>scripts/harness/smoke-test.sh</code> anytime to verify every protocol deterministically.
+            </p>
+          </details>
+          <details name="faq">
+            <summary>How is DietrichGebert/ponytail integrated?</summary>
+            <p>
+              If enabled during Phase 2, builders apply Ponytail's anti-bloat ladder (YAGNI → reuse → stdlib/platform →
+              installed dependency → minimal code) and the Senior Reviewer executes a dedicated <code>ponytail_simplicity</code>
+              check on every diff.
+            </p>
+          </details>
+          <details name="faq">
+            <summary>Can I change roles or autonomy settings later?</summary>
+            <p>
+              Yes. Edit <code>.harness/roles/*.md</code> or <code>.harness/autonomy.json</code>, then run
+              <code>bash scripts/harness/sync-adapters.sh</code> to regenerate all Antigravity, Claude Code, and Codex adapters
+              idempotently.
+            </p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p><strong>Harness Grill</strong> — Open-source under MIT License by <a href="https://github.com/mauricloudz">Mauricio Poblete</a>.</p>
+      <p class="footer-links">
+        <a href="https://github.com/mauricloudz/harness-grill">GitHub</a>
+        <a href="https://github.com/mauricloudz/harness-grill/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/mauricloudz/harness-grill/blob/main/docs/google-search-console.md">SEO Guide</a>
+      </p>
+    </div>
+  </footer>
+
+  <div id="live-status" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

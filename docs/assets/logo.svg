@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <rect width="200" height="200" fill="#ffffff"/>
+  <!-- Wavy BBQ smoke lines -->
+  <path d="M72 45 C65 37, 79 29, 71 19" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M98 39 C91 31, 105 23, 97 13" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M124 45 C117 37, 131 29, 123 19" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Dog leash clipped to right D-ring, ending in a closed teardrop handle -->
+  <circle cx="141" cy="84" r="4.2" fill="#ffffff" stroke="#111111" stroke-width="3.2"/>
+  <path d="M145 81 C156 74, 160 60, 164 49" fill="none" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M164 49 C156 36, 175 26, 182 38 C187 48, 173 57, 164 49 Z"
+        fill="none" stroke="#111111" stroke-width="4.2" stroke-linejoin="round"/>
+
+  <!-- White hand-drawn dog collar (Proposal 4, slightly deeper front band so face breathes cleanly) -->
+  <path d="M58 75 C63 57, 133 57, 138 75" fill="none" stroke="#111111" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M55 73 C60 83, 136 83, 141 73 L142 101 C136 113, 60 113, 54 101 Z"
+        fill="#ffffff" stroke="#111111" stroke-width="4.5" stroke-linejoin="round"/>
+
+  <!-- Simple buckle on left -->
+  <rect x="61" y="86" width="11" height="12" rx="1.5" fill="#ffffff" stroke="#111111" stroke-width="3"/>
+  <line x1="66.5" y1="86" x2="66.5" y2="98" stroke="#111111" stroke-width="2.2"/>
+
+  <!-- Confident, happy & determined meme face (cleanly framed inside collar band) -->
+  <!-- Determined confident eyebrows -->
+  <path d="M84 85 L96 87.5" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
+  <path d="M118 85 L106 87.5" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
+  <!-- Eyes -->
+  <circle cx="91" cy="94" r="5.6" fill="#ffffff" stroke="#111111" stroke-width="2.6"/>
+  <circle cx="92.5" cy="93.8" r="2.2" fill="#111111"/>
+  <circle cx="111" cy="93.8" r="5.2" fill="#ffffff" stroke="#111111" stroke-width="2.6"/>
+  <circle cx="112" cy="93.5" r="2.1" fill="#111111"/>
+  <!-- Confident happy smile -->
+  <path d="M92 103.5 Q101 109.5 111.5 102" fill="none" stroke="#111111" stroke-width="2.7" stroke-linecap="round"/>
+
+  <!-- Dog-bone ID tag hanging cleanly in front -->
+  <path d="M88 114.5 C85.5 111.5, 89.5 108, 92.5 111.5 L104.5 111.5 C107.5 108, 111.5 111.5, 109 114.5 C111.5 117.5, 107.5 121, 104.5 117.5 L92.5 117.5 C89.5 121, 85.5 117.5, 88 114.5 Z"
+        fill="#ffffff" stroke="#111111" stroke-width="2.6" stroke-linejoin="round"/>
+
+  <!-- Minimal ember flames (single accent #e63b19) -->
+  <path d="M55 124 Q61 108 68 118 Q73 106 79 124 Z" fill="#e63b19"/>
+  <path d="M116 124 Q122 106 128 118 Q135 108 140 124 Z" fill="#e63b19"/>
+
+  <!-- Charcoal kettle BBQ from Proposal 1 -->
+  <line x1="40" y1="125" x2="152" y2="125" stroke="#111111" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M40 125 L31 125 L31 131 L43 131" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M152 125 L161 125 L161 131 L149 131" fill="none" stroke="#111111" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M44 126 A52 38 0 0 0 148 126 Z" fill="#111111"/>
+  <path d="M58 138 A38 26 0 0 0 79 152" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="72" y1="158" x2="60" y2="184" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="120" y1="158" x2="132" y2="184" stroke="#111111" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="96" y1="162" x2="96" y2="182" stroke="#111111" stroke-width="3.6" stroke-linecap="round"/>
+  <line x1="66" y1="173" x2="126" y2="173" stroke="#111111" stroke-width="3"/>
+  <circle cx="59" cy="185" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
+  <circle cx="133" cy="185" r="5.5" fill="#ffffff" stroke="#111111" stroke-width="3.5"/>
+</svg>
