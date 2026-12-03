@@ -165,3 +165,11 @@ Finish with a crisp readiness report listing:
 - Materialized files and active topology.
 - Summary of `.harness/AUTONOMY.md` permissions and HITL gates.
 - The exact command/prompt to kick off **`T-001`** in Antigravity, Claude Code, or Codex.
+
+### Upgrading an Existing Harness (Non-Destructive)
+When a target repository already contains `.harness/` and only needs updated runtime scripts (`guard-pretool.sh`, `verify.sh`, `check-stop.sh`, `sync-adapters.sh`, `validate-verdict.sh`, `smoke-test.sh`) without overwriting specs, tasks, or autonomy rules:
+
+```bash
+bash "<SKILL_DIR>/scripts/upgrade-harness.sh" --target "<TARGET_REPO_DIR>" --dry-run
+bash "<SKILL_DIR>/scripts/upgrade-harness.sh" --target "<TARGET_REPO_DIR>"
+```

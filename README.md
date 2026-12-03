@@ -90,7 +90,7 @@ flowchart LR
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
 | **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md` | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
-| **Deterministic Scripts** | `scripts/harness/{guard-pretool,verify,check-stop,sync-adapters,smoke-test}.sh` | Multi-protocol hooks, stack-adaptive sensor, adapter generator, and smoke tests |
+| **Deterministic Scripts** | `scripts/harness/{guard-pretool,verify,check-stop,sync-adapters,validate-verdict,smoke-test}.sh` | Multi-protocol hooks, stack-adaptive sensor, adapter generator, verdict validator, and smoke tests |
 
 ---
 
@@ -111,10 +111,14 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --max-cycles 3 \
   --ponytail true
 
-# 3. Verify hooks, adapters, and schemas inside your project
+# 3. Verify hooks, adapters, verdict validator, and schemas inside your project
 cd /path/to/your-project
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
+
+# 4. Upgrade runtime scripts non-destructively later (preserves SPEC.md, TASKS.json, AUTONOMY.md)
+bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --dry-run
+bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project
 ```
 
 ---

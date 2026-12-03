@@ -66,6 +66,10 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --autonomy balanced \
   --max-cycles 3 \
   --ponytail true
+
+# Actualizar scripts en proyectos existentes sin sobrescribir SPEC.md, TASKS.json ni AUTONOMY.md
+bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --dry-run
+bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto
 ```
 
 ## Validar este Repositorio
