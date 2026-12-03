@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./assets/logo-paint.png" alt="Logo meme minimalista de Harness Grill: un collar de perro con correa y expresión decidida sobre una parrilla a carbón" width="230" />
+  <img src="./assets/logo-paint.png" alt="Logo meme minimalista de Harness Grill: un collar con correa, estrella de IA de 4 puntas y expresión decidida sobre una parrilla a carbón" width="230" />
 
   <h1>Harness Grill</h1>
 

@@ -1,9 +1,10 @@
 <div align="center">
-  <img src="./assets/logo-paint.png" alt="Harness Grill minimalist meme logo showing a confident dog collar with leash and bone tag grilling over charcoal" width="230" />
+  <img src="./assets/logo-paint.png" alt="Harness Grill minimalist meme logo showing a confident collar with a four-point AI star tag and leash grilling over charcoal" width="230" />
 
   <h1>Harness Grill</h1>
 
-  <p><strong>Put your raw idea on the grill. Forge a tool-agnostic agentic harness ready for T-001.</strong></p>
+  <p><strong>Medium-rare specs. Well-done deterministic guardrails.</strong></p>
+  <p>Put your raw idea on the grill and forge a tool-agnostic agentic harness ready for T-001.</p>
 
   <p>
     <a href="https://github.com/mauricloudz/harness-grill/actions/workflows/ci.yml"><img src="https://github.com/mauricloudz/harness-grill/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>

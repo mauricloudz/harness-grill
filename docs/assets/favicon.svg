@@ -1,11 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="12" fill="#ffffff"/>
-  <path d="M15 24 C17 17, 45 17, 47 24" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
-  <path d="M14 23 C16 29, 46 29, 48 23 L48 33 C46 38, 16 38, 14 33 Z" fill="#ffffff" stroke="#111111" stroke-width="2.5" stroke-linejoin="round"/>
-  <path d="M48 26 C53 23, 55 17, 57 13" fill="none" stroke="#111111" stroke-width="2.4" stroke-linecap="round"/>
-  <circle cx="27" cy="29.5" r="2.2" fill="#111111"/>
-  <circle cx="37" cy="29.5" r="2.2" fill="#111111"/>
-  <path d="M26 34 Q32 37 38 33.5" fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
+  <path d="M15 23 C17 16, 45 16, 47 23" fill="none" stroke="#111111" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M14 22 C16 28, 46 28, 48 22 L48 32 C46 37, 16 37, 14 32 Z" fill="#ffffff" stroke="#111111" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M48 25 C53 22, 55 16, 57 12" fill="none" stroke="#111111" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="27" cy="28.5" r="2.1" fill="#111111"/>
+  <circle cx="37" cy="28.5" r="2.1" fill="#111111"/>
+  <path d="M26 33 Q32 36 38 32.5" fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
+  <!-- 4-point AI sparkle tag -->
+  <path d="M32 34.5 Q33 38 36.5 39 Q33 40 32 43.5 Q31 40 27.5 39 Q31 38 32 34.5 Z" fill="#ffffff" stroke="#111111" stroke-width="1.6" stroke-linejoin="round"/>
   <path d="M16 42 Q19 36 23 42 Z" fill="#e63b19"/>
   <path d="M40 42 Q43 36 47 42 Z" fill="#e63b19"/>
   <line x1="10" y1="42" x2="54" y2="42" stroke="#111111" stroke-width="2.8" stroke-linecap="round"/>
