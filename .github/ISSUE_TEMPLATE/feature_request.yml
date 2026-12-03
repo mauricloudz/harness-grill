@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose a new adapter, role preset, sensor, or grill improvement
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What gap in the 3-phase grill or generated harness does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Keep it minimal and portable across Antigravity, Claude Code, and Codex.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

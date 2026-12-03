@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a broken hook, adapter mismatch, or script error in Harness Grill
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug.
+    validations:
+      required: true
+  - type: dropdown
+    id: cli
+    attributes:
+      label: Agent CLI
+      options:
+        - Google Antigravity
+        - Claude Code
+        - OpenAI Codex
+        - Standalone scripts / CI
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Shell
+      placeholder: e.g. macOS 15 (zsh) / Ubuntu 24.04 (bash)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or payload
+      render: shell
