@@ -1,0 +1,24 @@
+---
+name: senior-review
+description: >-
+  Protocol for executing a mandatory fresh-context, read-only Senior Review producing a
+  schema-validated P0/P1/P2 JSON verdict before merging any task branch.
+---
+
+# Senior Review Protocol
+
+Use this skill whenever a task branch passes `scripts/harness/verify.sh --full` and is ready for review.
+
+## Steps
+
+1. Confirm `scripts/harness/verify.sh --full` passed on the current commit.
+2. Launch **`senior-reviewer`** in a **fresh subagent/session** with **read-only access** and the **maximum reasoning tier** for the active CLI.
+3. Provide only:
+   - The `T-XXX` JSON object from `.harness/TASKS.json`.
+   - Relevant invariant sections from `.harness/SPEC.md`.
+   - The full diff (`git diff main...HEAD`) and list of changed files.
+4. Require the output to conform strictly to `.harness/contracts/review-verdict.schema.json`.
+5. Apply the verdict:
+   - `APPROVE`: log all `P2` findings into `.harness/TECH_DEBT.md` and proceed to merge.
+   - `CHANGES_REQUESTED`: send `P0`/`P1` items back to the builder; increment cycle counter.
+   - `BLOCKED` or `cycle > {{MAX_REVIEW_CYCLES}}`: halt and escalate to the human with exact diff and unresolved findings.

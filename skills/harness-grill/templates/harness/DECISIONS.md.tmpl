@@ -1,0 +1,9 @@
+# {{PROJECT_NAME}} — Architecture Decision Records (ADRs)
+
+Record concise architectural decisions here so agents do not re-litigate settled trade-offs when switching sessions or CLIs.
+
+## ADR-001 — Agnostic Agentic Harness ({{DATE}})
+- **Status:** Accepted
+- **Context:** This project may be worked on across Google Antigravity, Claude Code, and OpenAI Codex.
+- **Decision:** Use SSOT in `AGENTS.md` + `.harness/` with generated thin adapters (`scripts/harness/sync-adapters.sh`), `{{TOPOLOGY}}` role topology, `{{AUTONOMY_PROFILE}}` autonomy profile, and mandatory read-only Senior Reviewer (`max_cycles = {{MAX_REVIEW_CYCLES}}`).
+- **Consequences:** All policy edits happen in `.harness/` first; hooks enforce deterministic guardrails uniformly across CLIs.

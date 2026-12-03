@@ -1,0 +1,36 @@
+{
+  "profile": "{{AUTONOMY_PROFILE}}",
+  "max_review_cycles": {{MAX_REVIEW_CYCLES}},
+  "protect_committed_migrations": true,
+  "stop_hook_mode": "{{STOP_HOOK_MODE}}",
+  "deny_command_patterns": [
+    "(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*r[a-zA-Z]*f[[:space:]]+(/|~|/\\*|\\.git)([[:space:]]|$)",
+    "(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*r[[:space:]]+(/|~|/\\*|\\.git)([[:space:]]|$)",
+    "git[[:space:]]+push([^;&|]*)[[:space:]](--force|-f)([[:space:]]|$)",
+    "git[[:space:]]+reset[[:space:]]+--hard",
+    "git[[:space:]]+clean[[:space:]]+-[a-zA-Z]*f[a-zA-Z]*d[a-zA-Z]*x",
+    "(^|[[:space:]\"';])DROP[[:space:]]+(TABLE|DATABASE|SCHEMA)([[:space:]\"';]|$)",
+    "(^|[[:space:]\"';])TRUNCATE[[:space:]]+(TABLE[[:space:]]+)?[a-zA-Z0-9_.\"`]+",
+    "supabase[[:space:]]+db[[:space:]]+reset([^;&|]*)--linked"
+  ],
+  "ask_command_patterns": [
+    "git[[:space:]]+push([[:space:]]|$)",
+    "supabase[[:space:]]+db[[:space:]]+push",
+    "(npm|pnpm|yarn|bun)[[:space:]]+(install|add)([[:space:]]|$)",
+    "(pip|pip3|uv[[:space:]]+pip)[[:space:]]+install([[:space:]]|$)"
+  ],
+  "deny_file_patterns": [
+    "(^|/)\\.env$",
+    "(^|/)\\.env\\.(local|development|staging|production)(\\..+)?$",
+    "\\.pem$",
+    "\\.key$",
+    "(^|/)id_(rsa|ed25519)$"
+  ],
+  "allow_file_patterns": [
+    "(^|/)\\.env\\.(example|sample|template)$"
+  ],
+  "git_policy": {
+    "conventional_commits": true,
+    "allow_ai_coauthorship": false
+  }
+}

@@ -1,0 +1,37 @@
+# {{PROJECT_NAME}} — Specification
+
+> Single Source of Truth produced during **Phase 1 (Idea & Planning Grill)**.
+> Any change to core contracts requires explicit human approval and an ADR entry in `.harness/DECISIONS.md`.
+
+## 1. Problem & Target Users
+- **Problem:** _[Describe the concrete user pain and measurable outcome.]_
+- **Primary users:** _[List target personas.]_
+
+## 2. Scope Boundary
+### MVP (Phase 1 — In Scope)
+- _[Core shippable capability 1]_
+- _[Core shippable capability 2]_
+
+### Deferred (Phase 2+ — Out of Scope for MVP)
+- _[Explicitly deferred feature 1]_
+
+## 3. Architecture & Stack
+- **Runtime / Framework:** _[e.g., Next.js / FastAPI / Go / Rust]_
+- **Database / Storage:** _[e.g., PostgreSQL / SQLite / Supabase]_
+- **External Integrations:** _[e.g., Auth, Messaging, AI providers]_
+- **Hosting / Deployment:** _[e.g., Cloudflare Workers / Vercel / Fly.io]_
+
+## 4. Non-Negotiable Invariants
+- **Security & Auth:** _[e.g., strict tenant isolation, RBAC, signed tokens]_
+- **Privacy & Compliance:** _[e.g., explicit opt-in, no PII sent to third-party LLMs]_
+- **Data Integrity:** _[e.g., immutable migrations, idempotent writes]_
+- **Performance / Cost Ceilings:** _[e.g., p95 latency, monthly infra cap]_
+
+## 5. Critical End-to-End Flows
+1. _[Flow 1: entry point -> actions -> verifiable outcome]_
+2. _[Flow 2: entry point -> actions -> verifiable outcome]_
+
+## 6. Known Risks & Mitigations
+| Risk | Impact | Mitigation |
+| :--- | :--- | :--- |
+| _[Risk 1]_ | _[High/Med]_ | _[Concrete safeguard]_ |

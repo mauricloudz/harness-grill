@@ -1,0 +1,41 @@
+# {{PROJECT_NAME}} — Agent Operating Rules (SSOT)
+
+This repository uses an **agnostic Agentic Harness** that runs identically in **Google Antigravity**, **Claude Code**, and **OpenAI Codex**.
+All project state, contracts, and role definitions live in `.harness/` as the Single Source of Truth (SSOT). Do not manually edit generated adapter files in `.claude/agents/` or `.codex/agents/`; update `.harness/roles/*.md` and run `bash scripts/harness/sync-adapters.sh`.
+
+---
+
+## Session Startup Protocol (Mandatory)
+
+At the start of every session on any CLI, read in this exact order before touching code:
+1. `git status` and current branch (`git branch --show-current`)
+2. `.harness/PROGRESS.md` (handoff state from the previous session)
+3. `.harness/TASKS.json` (only the active or next `pending` task)
+4. `.harness/AUTONOMY.md` (approved autonomy scope and HITL gates)
+5. `.harness/SPEC.md` (only the section relevant to the active task)
+
+---
+
+## Engineering & Safety Invariants
+
+- **Scope discipline:** Work on one atomic task (`T-XXX`) at a time on its dedicated branch (`feat/T-XXX` or worktree). Do not expand scope without updating `.harness/TASKS.json`.
+- **Anti-bloat rule (`Ponytail` = `{{PONYTAIL_ENABLED}}`):** Prefer reuse, standard library, and native platform capabilities before adding new abstractions or packages. Never skip validation, security, error handling, or accessibility.
+- **Deterministic verification:** Run `bash scripts/harness/verify.sh --fast` after edits and `bash scripts/harness/verify.sh --full` before requesting review or merging.
+- **Mandatory Senior Review:** Every task must pass a fresh-context, read-only review by `senior-reviewer` (`.harness/roles/06-senior-reviewer.md`) conforming to `.harness/contracts/review-verdict.schema.json`.
+  - `P0` / `P1` findings block merge (max `{{MAX_REVIEW_CYCLES}}` cycles before escalating to the human).
+  - `P2` findings are logged to `.harness/TECH_DEBT.md` and do not block merge.
+- **Git & commit hygiene:**
+  - Use Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`) with short, concise descriptions.
+  - Keep commit messages in the repository author's voice. Never append AI/agent co-authorship trailers.
+- **Autonomy & HITL:** Follow `.harness/AUTONOMY.md` strictly. Never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env`, `.env.local`, `*.pem`, `*.key`).
+- **Session handoff:** Before finishing any session, update `.harness/PROGRESS.md` with current branch, last commit, task progress, verification status, and exact next command.
+
+---
+
+## Harness Map
+
+- **Specs & Backlog:** `.harness/SPEC.md`, `.harness/TASKS.json`
+- **Memory & Governance:** `.harness/PROGRESS.md`, `.harness/DECISIONS.md`, `.harness/TECH_DEBT.md`, `.harness/AUTONOMY.md`, `.harness/autonomy.json`
+- **Roles (`{{TOPOLOGY}}` preset):** `.harness/roles/`
+- **Project Skills:** `.agents/skills/` (`task-execution`, `senior-review`, `session-handoff`)
+- **Deterministic Scripts:** `scripts/harness/` (`guard-pretool.sh`, `verify.sh`, `check-stop.sh`, `sync-adapters.sh`, `smoke-test.sh`)

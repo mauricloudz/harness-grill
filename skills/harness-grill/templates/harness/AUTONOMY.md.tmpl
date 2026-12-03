@@ -1,0 +1,31 @@
+# {{PROJECT_NAME}} — Autonomy & Permissions Declaration
+
+- **Approved Profile:** `{{AUTONOMY_PROFILE}}`
+- **Approved On:** {{DATE}}
+- **Machine Policy File:** `.harness/autonomy.json` (read by `scripts/harness/guard-pretool.sh` and `scripts/harness/check-stop.sh`)
+
+---
+
+## 1. Allowed Without Prompting (Local Scope)
+- Reading repository files (excluding secret files listed below).
+- Editing files within the assigned role's `write_paths` on task branches (`feat/T-XXX`).
+- Running local deterministic verification (`scripts/harness/verify.sh`, typecheck, lint, unit tests, local builds).
+- Creating local branches and concise Conventional Commits (without AI co-authorship trailers).
+
+## 2. Hard-Blocked Actions (`PreToolUse` Automatic Deny)
+Enforced deterministically across Antigravity, Claude Code, and Codex:
+- Destructive shell commands: `rm -rf /`, `rm -rf ~`, `rm -rf .git`, `git push --force` / `-f`, `git reset --hard`, `git clean -fdx`.
+- Destructive SQL/database operations: `DROP TABLE`, `DROP DATABASE`, `TRUNCATE`, `supabase db reset --linked`.
+- Secret access/edits: `.env`, `.env.local`, `.env.production`, `.env.staging`, `*.pem`, `*.key`, `id_rsa` (`.env.example` is allowed).
+- Editing already-committed SQL migration files on `main` (always add a new migration file instead).
+
+## 3. Mandatory Human-in-the-Loop (HITL) Gates
+Agents must pause and request explicit human confirmation before:
+1. Applying schema or security/RLS migrations against remote environments.
+2. Installing new runtime dependencies or provisioning paid third-party services.
+3. Running `git push` to remote repositories or deploying to staging/production.
+4. Modifying `.harness/SPEC.md` or `.harness/AUTONOMY.md`.
+5. Continuing a task that exceeded `{{MAX_REVIEW_CYCLES}}` Builder ↔ Senior Reviewer cycles.
+
+## 4. Stop Hook Policy (`check-stop.sh`)
+- On session end, checks whether tracked source files changed without updating `.harness/PROGRESS.md` and prompts/warns according to `.harness/autonomy.json`.

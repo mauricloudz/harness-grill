@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mauricloudz.github.io/harness-grill/schemas/review-verdict.schema.json",
+  "title": "Senior Reviewer Verdict",
+  "type": "object",
+  "required": ["task_id", "cycle", "verdict", "checks", "findings", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{3,}$"
+    },
+    "cycle": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVE", "CHANGES_REQUESTED", "BLOCKED"]
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "acceptance_criteria",
+        "security_and_boundaries",
+        "error_handling_and_edge_cases",
+        "ponytail_simplicity"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["pass", "fail", "n/a"]
+      },
+      "properties": {
+        "acceptance_criteria": { "type": "string", "enum": ["pass", "fail", "n/a"] },
+        "security_and_boundaries": { "type": "string", "enum": ["pass", "fail", "n/a"] },
+        "error_handling_and_edge_cases": { "type": "string", "enum": ["pass", "fail", "n/a"] },
+        "ponytail_simplicity": { "type": "string", "enum": ["pass", "fail", "n/a"] }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "file", "issue", "recommendation"],
+        "additionalProperties": false,
+        "properties": {
+          "severity": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "issue": { "type": "string", "minLength": 1 },
+          "recommendation": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

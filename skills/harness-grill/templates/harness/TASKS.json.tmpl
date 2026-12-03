@@ -1,0 +1,25 @@
+{
+  "project": "{{PROJECT_NAME}}",
+  "topology": "{{TOPOLOGY}}",
+  "max_review_cycles": {{MAX_REVIEW_CYCLES}},
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "Bootstrap project foundation and health check",
+      "status": "pending",
+      "owner_role": "{{DEFAULT_BUILDER_ROLE}}",
+      "depends_on": [],
+      "scope_paths": [
+        "src/",
+        "tests/"
+      ],
+      "hitl_required": false,
+      "acceptance_criteria": [
+        "Project runtime and dependencies initialize cleanly from a fresh checkout",
+        "Deterministic verification passes via scripts/harness/verify.sh --fast",
+        "No secrets or environment-specific credentials are committed"
+      ],
+      "verification": "bash scripts/harness/verify.sh --fast"
+    }
+  ]
+}

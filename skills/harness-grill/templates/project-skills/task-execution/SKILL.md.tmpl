@@ -1,0 +1,21 @@
+---
+name: task-execution
+description: >-
+  Runbook for executing an atomic task (T-XXX) from .harness/TASKS.json through branching,
+  scoped implementation, deterministic verification, fresh-context Senior Review, and merge.
+---
+
+# Task Execution Runbook
+
+Follow this lifecycle for every task in `.harness/TASKS.json`:
+
+1. **Preflight:** Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the target task `T-XXX` in `.harness/TASKS.json`.
+2. **Branching:** Create `feat/T-XXX` from clean `main` (or a dedicated worktree if running disjoint parallel tasks).
+3. **Implementation:** Delegate to the task's `owner_role` (`.harness/roles/`). Apply minimal, clean code (`ponytail` ladder when enabled = `{{PONYTAIL_ENABLED}}`) strictly within `scope_paths`.
+4. **HITL Check:** If the task touches a HITL gate from `.harness/AUTONOMY.md`, pause and request explicit human approval.
+5. **Deterministic Gate:** Run `bash scripts/harness/verify.sh --fast` during iteration and `bash scripts/harness/verify.sh --full` before review.
+6. **QA Gate (if applicable):** If UI or critical E2E flows changed and `qa-browser` is in the topology, run browser/E2E verification.
+7. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md`.
+8. **Loop / Merge:**
+   - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before human escalation).
+   - If `APPROVE`: record `P2` findings in `.harness/TECH_DEBT.md`, merge to `main` with a concise Conventional Commit (zero AI co-authorship trailers), set task status to `done`, and update `.harness/PROGRESS.md`.
