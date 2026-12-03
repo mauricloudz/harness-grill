@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -57,13 +60,17 @@ jobs:
           # 3. Validate GitHub Pages SEO files
           html = Path("docs/index.html").read_text(encoding="utf-8")
           for token in [
+              'http-equiv="Content-Security-Policy"',
+              'name="referrer"',
               'rel="canonical"',
               'property="og:title"',
               'property="og:image"',
               'name="twitter:card"',
               'application/ld+json',
           ]:
-              assert token in html, f"docs/index.html missing SEO token: {token}"
+              assert token in html, f"docs/index.html missing SEO/security token: {token}"
+
+          assert Path("SECURITY.md").is_file(), "Missing SECURITY.md"
 
           # Validate JSON-LD blocks inside docs/index.html
           ld_blocks = re.findall(
