@@ -47,7 +47,7 @@ Then open your project in **Antigravity**, **Claude Code**, or **Codex** and run
 
 > *"Use the `harness-grill` skill to grill my project idea and set up our agentic harness."*
 
-The skill automatically conducts the interview in **your language** (English, Spanish, etc.), asking **one focused question at a time** with a recommended option.
+The skill automatically conducts the interview in **your language** (English, Spanish, etc.), asking **one focused question at a time** with multiple-choice options and **`(Recommended)` first**—using native interactive selectors (`ask_question` in Antigravity, `AskUserQuestion` in Claude Code, or a clear numbered list with an open option in Codex/other CLIs) both during setup and at runtime HITL gates.
 
 ---
 
@@ -112,7 +112,7 @@ bash scripts/harness/doctor.sh
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
 
-# Non-destructive upgrade later (preserves SPEC.md, TASKS.json, AUTONOMY.md)
+# Non-destructive upgrade later (preserves SPEC.md, TASKS.json, AUTONOMY.md; add --update-skills to refresh .agents/skills/)
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --dry-run
 ```
 

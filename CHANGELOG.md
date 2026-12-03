@@ -2,6 +2,12 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
+## [0.2.1] - 2026-12-03
+
+### Changed
+- Enforced an invariant **interactive multiple-choice UX (`grill-me` style)** across `skills/harness-grill/SKILL.md`, `references/autonomy-profiles.md`, and generated project templates (`AGENTS.md.tmpl`, `task-execution/SKILL.md.tmpl`, `senior-review/SKILL.md.tmpl`, `01-orchestrator.md`, `AUTONOMY.md.tmpl`): all interviews, design decisions, review escalations, and HITL gates must ask **one question at a time** with **`(Recommended)` first** and a brief rationale, using `ask_question` in Google Antigravity, `AskUserQuestion` in Claude Code, or a clear numbered list with an open-response option in OpenAI Codex and CLIs without a native selector widget.
+- Added `AskUserQuestion` to `01-orchestrator.md` `claude_tools` and extended `smoke-test.sh --self-test` to verify the interactive HITL UX invariant across freshly bootstrapped topologies and `upgrade-harness.sh --update-skills`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

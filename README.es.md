@@ -42,7 +42,7 @@ Luego abre tu proyecto en **Antigravity**, **Claude Code** o **Codex** y pide:
 
 > *"Usa la skill `harness-grill` para entrevistar mi idea y dejar listo el arnés agéntico del repositorio."*
 
-La entrevista se adapta automáticamente al idioma en que escribas y avanza **una pregunta a la vez** con una opción recomendada.
+La entrevista se adapta automáticamente al idioma en que escribas y avanza **una pregunta a la vez** con opciones de selección múltiple y **`(Recommended)` primero**—usando el selector interactivo nativo de cada CLI (`ask_question` en Antigravity, `AskUserQuestion` en Claude Code, o lista numerada con opción abierta en Codex y CLIs sin widget nativo) tanto en el diseño inicial como en las compuertas HITL del proyecto.
 
 ---
 
@@ -71,7 +71,7 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --ponytail true \
   --adapters all
 
-# Diagnóstico y actualización no destructiva (preserva SPEC.md, TASKS.json y AUTONOMY.md)
+# Diagnóstico y actualización no destructiva (preserva SPEC.md, TASKS.json y AUTONOMY.md; usa --update-skills para refrescar .agents/skills/)
 bash /ruta/a/tu-proyecto/scripts/harness/doctor.sh
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --dry-run
 ```
