@@ -1,0 +1,16 @@
+---
+name: backend-db
+description: >-
+  Conventions for persistence and server work: schemas, migrations, RLS/auth, API contracts. Use
+  when a task touches the database, migrations, server code, or an API.
+---
+
+# Backend / DB
+
+Typical paths: `supabase/`, `migrations/`, `prisma/`, `src/lib/db/`, `src/app/api/`, `src/server/` — the active task's `scope_paths` in `.harness/TASKS.json` always wins.
+
+1. Migrations are append-only: never edit an already-committed migration; add a new forward migration.
+2. Validate every untrusted input at API/action boundaries and enforce authorization and tenant isolation (RLS policies or scoped queries).
+3. Keep business logic minimal and testable; avoid unnecessary repository/factory indirection.
+4. Pause at the HITL gates in `.harness/AUTONOMY.md` before pushing migrations to remote environments or installing backend dependencies.
+5. Run `bash scripts/harness/verify.sh --fast` and confirm schema/migration checks pass.

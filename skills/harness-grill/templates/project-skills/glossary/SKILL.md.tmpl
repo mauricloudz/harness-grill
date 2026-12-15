@@ -1,0 +1,20 @@
+---
+name: glossary
+description: >-
+  Exact meaning of project terms: P0/P1/P2, done, HITL gate, escalation, scope, domain vocabulary.
+  Use when one of them affects what to do.
+---
+
+# Glossary
+
+- **P0:** critical blocker — security hole, data loss, or broken build. Blocks merge.
+- **P1:** blocker — functional bug, spec violation, or severe bloat. Blocks merge.
+- **P2:** non-blocking debt. Logged in `.harness/TECH_DEBT.md`.
+- **Done:** acceptance criteria met, `verify.sh --full` passed, `senior-reviewer` returned `APPROVE`, merged, and `.harness/PROGRESS.md` updated.
+- **HITL gate:** an action listed in `.harness/AUTONOMY.md` that needs explicit human approval first.
+- **Escalation:** handing the decision to the human after {{MAX_REVIEW_CYCLES}} review cycles or a `BLOCKED` verdict.
+- **Scope:** the `scope_paths` of the active task in `.harness/TASKS.json`.
+
+## Domain Terms
+
+<!-- One line per term the team uses with a specific meaning. Add entries through the `skillify` skill. -->

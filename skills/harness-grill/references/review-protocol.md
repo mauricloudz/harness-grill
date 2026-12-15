@@ -4,7 +4,7 @@
 
 1. Builder finishes task `T-XXX` on branch `feat/T-XXX` and passes `scripts/harness/verify.sh`.
 2. If UI or critical E2E flows changed (in 4-role or 6-role topologies), `qa-browser` verifies them.
-3. Orchestrator invokes **`senior-reviewer`** in a **fresh conversation/subagent context** with:
+3. The main agent (or `orchestrator` in legacy topologies) invokes **`senior-reviewer`** in a **fresh conversation/subagent context** with:
    - Only `git diff main...HEAD`, the active task from `.harness/TASKS.json`, and the relevant section of `.harness/SPEC.md`.
    - Strictly **read-only** tool access.
 4. `senior-reviewer` outputs a structured verdict conforming to `.harness/contracts/review-verdict.schema.json`.

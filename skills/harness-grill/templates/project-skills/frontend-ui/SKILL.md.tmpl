@@ -1,0 +1,16 @@
+---
+name: frontend-ui
+description: >-
+  Conventions for UI work: pages, components, styling, accessibility, client performance. Use when
+  a task edits routes, components, styles, or public assets.
+---
+
+# Frontend / UI
+
+Typical paths: `src/app/`, `src/components/`, `src/styles/`, `public/` — the active task's `scope_paths` in `.harness/TASKS.json` always wins.
+
+1. Check the UI contracts in `.harness/SPEC.md` and the task's acceptance criteria before writing components.
+2. Prefer semantic HTML, native browser primitives (`<dialog>`, `[popover]`, `<details>`, CSS `light-dark()`), and existing design tokens before adding wrappers or packages.
+3. No speculative abstractions, dead props, or redundant state layers.
+4. Preserve keyboard accessibility, color contrast, focus visibility, and mobile responsiveness.
+5. Run `bash scripts/harness/verify.sh --fast` before moving on; when a user-facing flow changed, follow the `e2e-verify` skill if the project has it.

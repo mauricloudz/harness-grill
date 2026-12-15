@@ -1,8 +1,8 @@
 ---
 name: session-handoff
 description: >-
-  Protocol for cleanly closing or resuming work across Google Antigravity, Claude Code, and
-  OpenAI Codex using .harness/PROGRESS.md and .harness/DECISIONS.md.
+  Closes or resumes work through .harness/PROGRESS.md. Use when ending a session, pausing a task,
+  switching CLI, or picking up work left in progress.
 ---
 
 # Cross-CLI Session Handoff
@@ -18,7 +18,8 @@ Use this skill before ending a session or when resuming work started in another 
    - Latest result of `scripts/harness/verify.sh` and latest `senior-reviewer` verdict.
    - Exact next command or prompt for the incoming session.
 3. Record any settled architectural trade-off in `.harness/DECISIONS.md` (short ADR).
-4. Ensure no untracked temporary artifacts or secrets remain in the working tree.
+4. If the user corrected your approach, a mistake repeated, or you worked out a reusable procedure this session, capture it with the `skillify` skill instead of leaving it only in `PROGRESS.md`.
+5. Ensure no untracked temporary artifacts or secrets remain in the working tree.
 
 ## Resuming a Session (Any CLI)
 

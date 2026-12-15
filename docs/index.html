@@ -19,7 +19,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Harness Grill">
   <meta property="og:title" content="Harness Grill — Grill Your Idea, Forge an Agnostic Agentic Harness">
-  <meta property="og:description" content="Portable open-source meta-skill for Google Antigravity, Claude Code, and OpenAI Codex with customizable autonomy, 3/4/6 role topologies, a mandatory read-only Senior Reviewer, and deterministic hooks.">
+  <meta property="og:description" content="Portable open-source meta-skill for Google Antigravity, Claude Code, and OpenAI Codex with customizable autonomy, a one-agent-many-skills operating model, a mandatory read-only Senior Reviewer, and deterministic hooks.">
   <meta property="og:url" content="https://mauricloudz.github.io/harness-grill/">
   <meta property="og:image" content="https://mauricloudz.github.io/harness-grill/assets/og-image.png?v=3">
   <meta property="og:image:secure_url" content="https://mauricloudz.github.io/harness-grill/assets/og-image.png?v=3">
@@ -88,7 +88,7 @@
             "name": "What makes the Senior Reviewer invariant mandatory?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Every topology (3, 4, or 6 roles) includes a Senior Reviewer running in a fresh context with read-only permissions on the highest reasoning model tier, outputting a schema-validated P0/P1/P2 JSON verdict before merge."
+              "text": "Every harness includes a Senior Reviewer as its only subagent, running in a fresh context with read-only permissions on the highest reasoning model tier, outputting a schema-validated P0/P1/P2 JSON verdict before merge."
             }
           }
         ]
@@ -110,7 +110,7 @@
         <ul class="nav-list" role="list">
           <li><a href="#phases">3 Phases</a></li>
           <li><a href="#architecture">SSOT Adapters</a></li>
-          <li><a href="#topologies">Topologies</a></li>
+          <li><a href="#topologies">Operating Model</a></li>
           <li><a href="#faq">FAQ</a></li>
           <li><a href="https://github.com/mauricloudz/harness-grill" class="nav-cta">GitHub</a></li>
         </ul>
@@ -183,7 +183,7 @@
             <span class="step-badge">Phase 2</span>
             <h3>Agnostic Harness Grill</h3>
             <p>
-              Configures your role topology (3, 4, or 6 roles), optional <code>DietrichGebert/ponytail</code> anti-bloat
+              Picks the domain skills your project needs (one agent, many skills), optional <code>DietrichGebert/ponytail</code> anti-bloat
               ladder, <code>P0/P1/P2</code> review policy with cycle escalation cap, Git workflow, and QA verification pyramid.
             </p>
           </li>
@@ -251,52 +251,53 @@
           <figcaption id="cli-example-caption">Bootstrap natively on macOS, Linux, or Windows (Python 3 stdlib only):</figcaption>
           <pre role="region" aria-labelledby="cli-example-caption" tabindex="0"><code id="bootstrap-cmd"># macOS / Linux / WSL
 bash skills/harness-grill/scripts/bootstrap-harness.sh \
-  --target ./my-project --project my-project --topology 6 --autonomy balanced --adapters all
+  --target ./my-project --project my-project --topology solo --skills all --autonomy balanced --adapters all
 
 # Windows PowerShell / CMD
-.\skills\harness-grill\scripts\harness.ps1 bootstrap --target .\my-project --project my-project --topology 6 --autonomy balanced --adapters all</code></pre>
+.\skills\harness-grill\scripts\harness.ps1 bootstrap --target .\my-project --project my-project --topology solo --skills all --autonomy balanced --adapters all</code></pre>
         </figure>
       </div>
     </section>
 
     <section class="section" id="topologies">
       <div class="container">
-        <h2>Role Topologies &amp; The Senior Reviewer Invariant</h2>
+        <h2>One Agent, Many Skills, One Independent Reviewer</h2>
         <p class="section-intro">
-          Start lean or deploy a full specialist roster. Every preset enforces a fresh-context, read-only <strong>Senior Reviewer</strong> on the highest reasoning tier.
+          Expertise lives in skills, not in extra agents. The main session does the work and loads the skills that match the task; the read-only <strong>Senior Reviewer</strong> is the only subagent, kept for isolation rather than expertise.
         </p>
 
         <div class="topo-grid">
-          <article class="card">
-            <h3>3 Roles — Lean</h3>
-            <p class="meta">CLIs, libraries, small apps</p>
-            <ul>
-              <li><code>orchestrator</code></li>
-              <li><code>builder</code></li>
-              <li><code>senior-reviewer</code> (read-only)</li>
-            </ul>
-          </article>
           <article class="card card-featured">
-            <h3>4 Roles — Balanced</h3>
-            <p class="meta">Web apps &amp; APIs with E2E flows</p>
+            <h3>Main Agent</h3>
+            <p class="meta">Plans, implements, verifies, merges</p>
             <ul>
-              <li><code>orchestrator</code></li>
-              <li><code>builder</code></li>
-              <li><code>qa-browser</code></li>
-              <li><code>senior-reviewer</code> (read-only)</li>
+              <li>Guided by <code>AGENTS.md</code></li>
+              <li>Loads skills on demand</li>
+              <li>No handoffs between specialists</li>
             </ul>
           </article>
           <article class="card">
-            <h3>6 Roles — Specialist Team</h3>
-            <p class="meta">Multi-tenant SaaS &amp; AI systems</p>
+            <h3>Project Skills</h3>
+            <p class="meta">Lifecycle, knowledge &amp; domain</p>
             <ul>
-              <li><code>orchestrator</code></li>
-              <li><code>frontend-ui</code> &amp; <code>backend-db</code></li>
-              <li><code>ai-integrations</code> &amp; <code>qa-browser</code></li>
-              <li><code>senior-reviewer</code> (read-only)</li>
+              <li><code>task-execution</code>, <code>skillify</code>, <code>session-handoff</code></li>
+              <li><code>project-knowledge</code>, <code>glossary</code>, <code>design-system</code></li>
+              <li><code>frontend-ui</code>, <code>backend-db</code>, <code>ai-integrations</code>, <code>e2e-verify</code></li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>Senior Reviewer</h3>
+            <p class="meta">The only subagent</p>
+            <ul>
+              <li>Fresh context</li>
+              <li>Read-only permissions</li>
+              <li>Schema-validated <code>P0/P1/P2</code> verdict</li>
             </ul>
           </article>
         </div>
+        <p class="section-intro">
+          Legacy <code>3</code>/<code>4</code>/<code>6</code> role teams remain available with <code>--topology</code>, and <code>upgrade-harness.sh --migrate-to-skills</code> converts an existing team to this model.
+        </p>
       </div>
     </section>
 
@@ -329,9 +330,9 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
             </p>
           </details>
           <details name="faq">
-            <summary>Can I change roles or autonomy settings later?</summary>
+            <summary>Can I change skills or autonomy settings later?</summary>
             <p>
-              Yes. Edit <code>.harness/roles/*.md</code> or <code>.harness/autonomy.json</code>, then run
+              Yes. Edit <code>.agents/skills/</code> or <code>.harness/autonomy.json</code>, then run
               <code>bash scripts/harness/sync-adapters.sh</code> to regenerate all Antigravity, Claude Code, and Codex adapters
               idempotently.
             </p>

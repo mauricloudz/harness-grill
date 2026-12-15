@@ -1,0 +1,16 @@
+---
+name: ai-integrations
+description: >-
+  Conventions for LLM providers and third-party integrations: abstraction, grounding, retries,
+  fallbacks. Use when a task calls an AI model or external API, or sends data to third parties.
+---
+
+# AI & Integrations
+
+Typical paths: `src/lib/ai/`, `src/lib/integrations/`, `src/lib/messaging/` — the active task's `scope_paths` in `.harness/TASKS.json` always wins.
+
+1. Keep providers behind a thin, swappable interface with deterministic timeouts, bounded retries, and explicit fallback behavior.
+2. Never send unconsented PII or secrets to third-party APIs or LLMs; sanitize logs.
+3. Ground generated answers on verified application data where domain safety requires it.
+4. Never hardcode credentials; document required variables only in `.env.example`.
+5. Add deterministic unit tests with mocked provider responses and run `bash scripts/harness/verify.sh --fast`.

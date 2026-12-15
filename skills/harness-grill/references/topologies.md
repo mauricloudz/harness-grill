@@ -6,7 +6,27 @@ Every Harness Grill topology follows **least privilege** and enforces one hard i
 
 ---
 
-## Topology Presets
+## Default: `solo` — One Agent, Many Skills
+
+`--topology solo` (default). The main CLI session plans, implements, verifies, and merges every task itself. Expertise comes from **project skills** in `.agents/skills/`, loaded on demand by their `description`; it never comes from extra agents.
+
+| Piece | What it is | Why |
+| :--- | :--- | :--- |
+| Main agent | The CLI session, guided by `AGENTS.md` + `task-execution` | One general agent already covers every domain; fewer handoffs, no lost context |
+| Core skills | `task-execution`, `senior-review`, `session-handoff` | Lifecycle runbooks |
+| Domain skills (`--skills`) | `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus any project-specific skill | Project expertise, loaded only when relevant |
+| `senior-reviewer` | The **only** subagent (`.harness/roles/06-senior-reviewer.md`) | Isolation: fresh context, read-only, highest reasoning tier |
+
+Rules of thumb:
+- New expertise → add or improve a **skill**. A new agent is justified only by isolation needs (separate context or stricter permissions), never by domain.
+- Write boundaries come from each task's `scope_paths` in `.harness/TASKS.json` and the `PreToolUse` guard, not from per-role agents.
+- Parallelism → several sessions of the same agent in separate `git worktree`s on tasks with disjoint `scope_paths`.
+
+---
+
+## Legacy Multi-Role Presets (Opt-In)
+
+Offer these only when the user explicitly wants a team of specialist subagents. They add an `orchestrator` that delegates each task to an `owner_role`, at the cost of more handoffs and more instructions to maintain.
 
 ### 1. Lean — 3 Roles
 Best for CLIs, SDKs, libraries, microservices, and solo prototypes.
