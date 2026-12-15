@@ -1,0 +1,13 @@
+---
+name: e2e-verify
+description: >-
+  End-to-end verification before review: full checks, focused tests, real-browser runs. Use when a
+  task changes UI or a critical flow, or when writing tests.
+---
+
+# E2E Verification
+
+1. Run `bash scripts/harness/verify.sh --full` and note exact exit codes and failing output.
+2. Write or update focused tests in `tests/` or `e2e/` that match the task's acceptance criteria.
+3. When UI or user-facing flows changed, exercise them in a real browser (Playwright or the CLI's built-in browser): console errors, layout breakpoints, happy and error states.
+4. Never weaken or patch production code just to make a test pass; fix the defect or report it with reproduction steps.

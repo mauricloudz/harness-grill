@@ -23,7 +23,7 @@ Harness Grill maintains one Source of Truth in `AGENTS.md` and `.harness/`, and 
 ## 2. Claude Code
 
 - **Root instructions:** `CLAUDE.md` containing `@AGENTS.md` and pointer to `.harness/`.
-- **Skills:** `.agents/skills/` (or linked via `npx skills add`).
+- **Skills:** `.claude/skills/<skill-name>/SKILL.md`. Claude Code does **not** read `.agents/skills/`, so `sync-adapters.sh` mirrors every `.agents/skills/<skill-name>/` (the SSOT) into `.claude/skills/` with a generated-by marker. Entries without the marker (user-authored, or symlinks from `npx skills add`) are never overwritten. Edit skills only in `.agents/skills/`.
 - **Hooks & Permissions:** `.claude/settings.json`
   - Top-level `"hooks"` object with `"PreToolUse"` (`matcher: "Bash|Edit|Write|Read"`) and `"Stop"`.
   - Commands invoke `"$CLAUDE_PROJECT_DIR/scripts/harness/guard-pretool.sh"` and `"$CLAUDE_PROJECT_DIR/scripts/harness/check-stop.sh"`.

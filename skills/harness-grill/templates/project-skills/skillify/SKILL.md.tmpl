@@ -1,0 +1,17 @@
+---
+name: skillify
+description: >-
+  Turns a session's lessons into a reusable skill. Use when the user corrects your approach, a
+  mistake or review finding repeats, or they say "remember this" / "make this a skill".
+---
+
+# Skillify
+
+Lessons that stay in a chat or in `.harness/PROGRESS.md` are lost; lessons in a skill are applied next time.
+
+1. **Name the lesson** in one sentence: what to do, and when it applies. If it is a one-off fact about the current task, stop: it belongs in `.harness/PROGRESS.md` or `.harness/DECISIONS.md`, not in a skill.
+2. **Pick the home:** improve the existing skill in `.agents/skills/` whose `description` already covers the situation; create a new skill only when none fits. Project facts go to `project-knowledge`, term definitions to `glossary`.
+3. **Write the smallest change:** state the rule and its reason, drawn from the user's actual corrections. Prefer one precise sentence over a procedure, and delete any instruction the lesson makes obsolete.
+4. **For a new skill:** use the CLI's skill-creator when available. The `description` must say what the skill covers and when to use it ("Use when…"), because that text decides whether it is ever loaded.
+5. **Get approval:** show the diff and ask the user per **Asking the Human** in `AGENTS.md` before writing.
+6. **Publish:** run `bash scripts/harness/sync-adapters.sh`, then `bash scripts/harness/doctor.sh`. If `instruction_budget` warns, trim descriptions or merge skills.

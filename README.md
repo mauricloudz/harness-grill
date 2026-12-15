@@ -23,7 +23,9 @@
 
 > `Reliable Agent = Model + Pre-Action Guides + Deterministic Post-Action Sensors + File-Based Memory (SSOT)`
 
-Stop switching between AI coding tools and losing context, rules, or safety rails. Everything lives once in `AGENTS.md` and `.harness/`, and thin adapters are generated automatically for every CLI.
+Stop switching between AI coding tools and losing context, rules, or safety rails. Everything lives once in `AGENTS.md`, `.harness/`, and `.agents/skills/`, and thin adapters are generated automatically for every CLI.
+
+**One agent, many skills, one independent reviewer.** Instead of a team of specialist agents to manage, the harness gives a single capable agent the project's expertise as skills it loads on demand, and keeps one read-only Senior Reviewer for an unbiased second look.
 
 ---
 
@@ -56,7 +58,7 @@ The skill automatically conducts the interview in **your language** (English, Sp
 ```mermaid
 flowchart LR
     P1["Phase 1: Idea Grill<br/>1 question at a time<br/>→ SPEC.md + TASKS.json"] --> G1{"Approval"}
-    G1 --> P2["Phase 2: Harness Grill<br/>3/4/6 roles + Ponytail<br/>P0/P1/P2 + Git + QA"]
+    G1 --> P2["Phase 2: Harness Grill<br/>Domain skills + Ponytail<br/>P0/P1/P2 + Git + QA"]
     P2 --> P3["Phase 3: Audit & Autonomy<br/>Env check → AUTONOMY.md<br/>SSOT + Thin Adapters"]
     P3 --> V["smoke-test.sh + verify.sh<br/>Ready for T-001"]
 ```
@@ -66,10 +68,11 @@ flowchart LR
 - Produces `.harness/SPEC.md` and an atomic backlog in `.harness/TASKS.json` (`T-001`, `T-002`, ...) with owner roles, scope paths, and objective acceptance criteria.
 
 ### Phase 2 — Agnostic Harness Grill
-- Configures your role topology:
-  - **3 roles (Lean):** `orchestrator`, `builder`, `senior-reviewer`
-  - **4 roles (Balanced):** `orchestrator`, `builder`, `qa-browser`, `senior-reviewer`
-  - **6 roles (Specialist Team):** `orchestrator`, `frontend-ui`, `backend-db`, `ai-integrations`, `qa-browser`, `senior-reviewer`
+- Picks the project's **domain skills** for the default `solo` operating model — **one agent, many skills, one independent reviewer**:
+  - The main CLI session plans, implements, verifies, and merges each task itself.
+  - Expertise lives in skills loaded on demand: `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus any project-specific skill.
+  - `senior-reviewer` is the only subagent, kept for isolation rather than expertise.
+  - Legacy `3`/`4`/`6` role teams remain available on request (`--topology 3|4|6`).
 - **Hard invariant:** `senior-reviewer` always runs in a **fresh context**, **strictly read-only**, on the **highest reasoning model tier**, outputting a JSON verdict validated against `review-verdict.schema.json`.
 - Optional integration of [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail) anti-bloat ladder for builders plus a `ponytail-review` pass for the Senior Reviewer.
 - Configures `P0/P1/P2` review policy (configurable cycle cap before human escalation), Git branching/worktree conventions, and your QA verification pyramid.
@@ -86,9 +89,9 @@ flowchart LR
 | Layer | Files | Purpose |
 | :--- | :--- | :--- |
 | **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md`, `.harness/{TASKS,autonomy}.json`, `.harness/roles/*.md` | Single source of truth for specs, backlog, handoffs, permissions, and roles |
-| **Shared Skills** | `.agents/skills/{task-execution,senior-review,session-handoff}/SKILL.md` | Cross-CLI runbooks (+ optional `ponytail`) |
+| **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`), knowledge (`project-knowledge`, `glossary`, optional `design-system`), and optional domain skills (+ optional `ponytail`) |
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
-| **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md` | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
+| **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/` (mirror) | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
 | **Cursor *(optional)*** | `.cursor/rules/00-harness.mdc`, `.cursor/rules/role-*.mdc` | Always-on SSOT pointer + glob-scoped role rules (`--adapters all`) |
 | **Gemini CLI *(optional)*** | `GEMINI.md`, `.gemini/settings.json`, `.gemini/agents/*.md` | `@AGENTS.md` pointer, hooks, and `read_only: true` reviewer (`--adapters all`) |
@@ -104,7 +107,7 @@ All commands run natively on **macOS**, **Linux**, and **Windows (PowerShell / C
 # macOS / Linux / Git Bash / WSL
 bash skills/harness-grill/scripts/audit-env.sh /path/to/your-project
 bash skills/harness-grill/scripts/bootstrap-harness.sh \
-  --target /path/to/your-project --project my-app --topology 6 \
+  --target /path/to/your-project --project my-app --topology solo --skills all \
   --autonomy balanced --max-cycles 3 --ponytail true --adapters all
 
 cd /path/to/your-project
@@ -114,12 +117,15 @@ bash scripts/harness/verify.sh --fast
 
 # Non-destructive upgrade later (preserves SPEC.md, TASKS.json, AUTONOMY.md; add --update-skills to refresh .agents/skills/)
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --dry-run
+
+# Convert an existing 3/4/6-role harness to the one-agent model (roles become skills; nothing is deleted)
+bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --migrate-to-skills --dry-run
 ```
 
 ```powershell
 # Windows (PowerShell / CMD)
 .\skills\harness-grill\scripts\harness.ps1 audit C:\path\to\your-project
-.\skills\harness-grill\scripts\harness.ps1 bootstrap --target C:\path\to\your-project --project my-app --topology 6 --autonomy balanced --adapters all
+.\skills\harness-grill\scripts\harness.ps1 bootstrap --target C:\path\to\your-project --project my-app --topology solo --skills all --autonomy balanced --adapters all
 
 cd C:\path\to\your-project
 .\scripts\harness\harness.ps1 doctor
@@ -139,7 +145,7 @@ bash skills/harness-grill/scripts/smoke-test.sh --self-test
 .\skills\harness-grill\scripts\harness.ps1 smoke-test --self-test
 ```
 
-This bootstraps temporary sandboxes for `3`, `4`, and `6` role topologies (including optional **Cursor** and **Gemini CLI** adapters) and verifies `sync` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex/Gemini `PreToolUse` & `Stop` protocols (Unix + PowerShell guardrails), `validate-verdict`, `doctor` drift detection, non-destructive `upgrade`, immutable migration guards, and multi-tenant RLS checks.
+This bootstraps temporary sandboxes for the `solo` model and the legacy `3`, `4`, and `6` role topologies (including optional **Cursor** and **Gemini CLI** adapters) and verifies `sync` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex/Gemini `PreToolUse` & `Stop` protocols (Unix + PowerShell guardrails), `validate-verdict`, `doctor` drift detection, non-destructive `upgrade`, immutable migration guards, and multi-tenant RLS checks.
 
 ---
 

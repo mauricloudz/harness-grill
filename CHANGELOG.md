@@ -2,6 +2,31 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+**Less agents, more skills.** The harness now centers on one capable agent that loads project skills on demand, with the read-only Senior Reviewer as its only subagent.
+
+### Changed
+- **Breaking default — "fewer agents, more skills":** `bootstrap` now defaults to `--topology solo` (previously `4`). The main CLI session implements each task itself, the read-only `senior-reviewer` is the only generated subagent, and no `orchestrator` role is materialized. Pass `--topology 3|4|6` to keep the legacy multi-role teams.
+- Phase 2 of the `harness-grill` interview now asks which **domain skills** the project needs instead of how many roles; `references/topologies.md` documents `solo` first and the role presets as legacy opt-in.
+
+- **Instruction diet:** the one-question-at-a-time HITL rule is now defined once (`AGENTS.md` → *Asking the Human*) and referenced everywhere else instead of being repeated in every skill, role, and `AUTONOMY.md`. The generated `AGENTS.md` is ~35% shorter, and the main `SKILL.md` went from 195 to 51 lines with phase details moved to `references/phase-{1,2,3}-*.md` (loaded on demand).
+- Every skill `description` now states when to use it ("Use when…"), since the description is what triggers a skill.
+
+### Added
+- **Migration:** `upgrade-harness --migrate-to-skills` (with `--dry-run`) converts an existing 3/4/6-role harness to `solo`: specialist roles become domain skills, role files move to `.harness/roles/legacy/`, `TASKS.json` and the operating-model section of `AGENTS.md` are updated, and stale subagent adapters are removed. Nothing is deleted and existing skills are never overwritten.
+- Domain project skills `frontend-ui`, `backend-db`, `ai-integrations`, and `e2e-verify` (converted from the specialist roles), selectable with `bootstrap --skills <none|all|comma-list>` and refreshed by `upgrade-harness --update-skills`.
+- **Skill lifecycle:** new core skill `skillify` turns user corrections and repeated review findings into skill updates (with a diff and human approval); `task-execution` and `session-handoff` hand lessons to it.
+- **Knowledge skills:** every harness ships `project-knowledge` (index of SPEC/DECISIONS plus durable facts) and `glossary` (P0/P1/P2, done, HITL, domain terms); `design-system` is available via `--skills`. They are project-owned: `upgrade-harness --update-skills` never overwrites them.
+- **Vetted borrowed skills:** Phase 2 offers to search community skills for the detected stack, and `references/skill-vetting.md` defines the inspect-before-install checklist. New `skill-lock` command (`add`/`verify`/`list`/`remove`) pins each vetted third-party skill in `.harness/skills.lock.json` (source, ref, date, content hash); `doctor` check **`third_party_skills`** warns when a locked skill changes or disappears.
+- **`eval` command:** `eval start --skill <name|all>` creates two git worktrees of `HEAD` (with and without the skill), `eval score` compares deterministic verification, change size, and Senior Review verdicts into `.harness/evals/<id>/report.md`, and `eval clean` removes the worktrees.
+- **Harness review tracking:** `bootstrap --model` and the new `mark-reviewed --model` record the model and date in `.harness/harness.json`; `doctor --model <id>` (or `HARNESS_MODEL`) check **`harness_review`** warns on a model change or a review older than 180 days. `references/harness-diet.md` documents the periodic pruning workflow.
+- `doctor` check **`instruction_budget`**: warns when always-loaded words (`AGENTS.md` + skill descriptions) exceed `instruction_budget_words` in `.harness/autonomy.json` (default `800`).
+- `smoke-test.sh --self-test` covers the `solo` topology (single reviewer subagent, no orchestrator, rendered domain skills).
+
+### Fixed
+- Project skills are now discoverable in **Claude Code**: `sync-adapters` mirrors every `.agents/skills/<name>/` (SSOT) into `.claude/skills/<name>/` with a generated-by marker, since Claude Code only reads `.claude/skills/`. User-authored entries and `npx skills add` symlinks are never overwritten; stale mirrors are pruned. Covered by `smoke-test.sh --self-test` and `doctor` drift detection.
+
 ## [0.2.1] - 2026-12-03
 
 ### Changed
