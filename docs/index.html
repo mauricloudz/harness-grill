@@ -204,7 +204,7 @@
       <div class="container">
         <h2>One Source of Truth. Three Native Adapters.</h2>
         <p class="section-intro">
-          Switch between Antigravity, Claude Code, and Codex mid-sprint without losing project memory, roles, or safety hooks.
+          Switch between Antigravity, Claude Code, and Codex mid-sprint without losing project memory, skills, or safety hooks.
         </p>
 
         <div class="table-wrap" role="region" aria-labelledby="adapter-table-caption" tabindex="0">
@@ -221,7 +221,7 @@
               <tr>
                 <th scope="row">SSOT (Edit Here)</th>
                 <td><code>AGENTS.md</code>, <code>.harness/*</code>, <code>.agents/skills/*</code></td>
-                <td>Specs, atomic tasks, handoff log, ADRs, autonomy policy, canonical roles</td>
+                <td>Specs, atomic tasks, handoff log, ADRs, autonomy policy, project skills, reviewer definition</td>
               </tr>
               <tr>
                 <th scope="row">Google Antigravity</th>
@@ -327,6 +327,14 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
               If enabled during Phase 2, builders apply Ponytail's anti-bloat ladder (YAGNI → reuse → stdlib/platform →
               installed dependency → minimal code) and the Senior Reviewer executes a dedicated <code>ponytail_simplicity</code>
               check on every diff.
+            </p>
+          </details>
+          <details name="faq">
+            <summary>How do I keep the harness from bloating over time?</summary>
+            <p>
+              <code>doctor</code> checks an instruction budget, flags a model change since the last review, and verifies that
+              third-party skills pinned with <code>skill-lock</code> still match what was vetted. <code>eval</code> A/B tests a task
+              with and without a skill so you can remove the ones that no longer help.
             </p>
           </details>
           <details name="faq">

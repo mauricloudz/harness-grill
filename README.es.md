@@ -56,6 +56,32 @@ La entrevista se adapta automáticamente al idioma en que escribas y avanza **un
 
 ---
 
+## Qué Genera en tu Proyecto
+
+| Capa | Archivos | Para qué sirve |
+| :--- | :--- | :--- |
+| **Fuente única (se edita aquí)** | `AGENTS.md`, `.harness/` | Especificación, backlog, traspasos, permisos, skills de terceros fijadas y la definición del revisor |
+| **Skills del proyecto** | `.agents/skills/<nombre>/SKILL.md` | Ciclo de trabajo (`task-execution`, `senior-review`, `session-handoff`, `skillify`), conocimiento (`project-knowledge`, `glossary`, `design-system` opcional) y dominio (`frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`) |
+| **Adaptadores generados** | `CLAUDE.md`, `.claude/`, `.codex/`, `.agents/hooks.json` (y `.cursor/`, `.gemini/` con `--adapters all`) | Hooks, permisos y el subagente `senior-reviewer` para cada CLI. Claude Code solo lee skills en `.claude/skills/`, así que `sync-adapters.sh` copia ahí las de `.agents/skills/` |
+| **Motor** | `scripts/harness/` | Núcleo en Python 3 sin dependencias, con wrappers `.sh`, `.cmd` y `.ps1` |
+
+Edita solo la fuente única y las skills en `.agents/skills/`; después ejecuta `bash scripts/harness/sync-adapters.sh`.
+
+---
+
+## Mantener el Harness Sano
+
+| Comando (`scripts/harness/`) | Qué hace |
+| :--- | :--- |
+| `doctor.sh [--model <id>]` | Informe de salud: archivos de la fuente única, adaptadores desincronizados y revisor en solo lectura. Incluye `instruction_budget` (palabras siempre cargadas frente al límite de `.harness/autonomy.json`, 800 por defecto), `third_party_skills` (las skills fijadas siguen igual que cuando se revisaron) y `harness_review` (cambió el modelo o pasaron más de 180 días desde la última revisión) |
+| `skill-lock.sh add\|verify\|list\|remove` | Fija cada skill de terceros revisada en `.harness/skills.lock.json` (origen, versión, fecha y hash del contenido) y detecta cambios posteriores |
+| `eval.sh start\|score\|clean` | Comparación A/B: crea dos copias de trabajo de git, con y sin una skill, y compara verificación, tamaño del cambio y veredictos del revisor en `.harness/evals/<id>/report.md`. La tarea la lanzas tú con el mismo prompt en ambas carpetas |
+| `mark-reviewed.sh --model <id>` | Registra el modelo y la fecha de la última revisión del harness en `.harness/harness.json` |
+
+Las skills crecen con el proyecto: la skill `skillify` convierte tus correcciones y los hallazgos de revisión repetidos en mejoras de una skill, mostrando el diff y pidiendo tu aprobación. Dos manuales de la meta-skill cubren el resto: [skill-vetting.md](./skills/harness-grill/references/skill-vetting.md) (revisar skills de terceros antes de instalarlas) y [harness-diet.md](./skills/harness-grill/references/harness-diet.md) (retirar instrucciones que los modelos nuevos ya no necesitan).
+
+---
+
 ## Uso Directo por CLI (macOS, Linux y Windows)
 
 Todos los scripts corren nativamente en **macOS**, **Linux** y **Windows (PowerShell / CMD / Git Bash / WSL)** usando solo Python 3 estándar:
@@ -77,6 +103,10 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
 bash /ruta/a/tu-proyecto/scripts/harness/doctor.sh
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --dry-run
 
+# Dentro del proyecto: fija una skill de terceros ya revisada y compara una skill en una tarea real
+bash scripts/harness/skill-lock.sh add --name <skill> --source <owner>/<repo> --ref <commit-o-tag>
+bash scripts/harness/eval.sh start --skill <skill> --task T-001
+
 # Convierte un harness existente de 3/4/6 roles al modelo de un agente (los roles pasan a skills; no se borra nada)
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --migrate-to-skills --dry-run
 ```
@@ -86,6 +116,8 @@ bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyect
 .\skills\harness-grill\scripts\harness.ps1 bootstrap --target C:\ruta\a\tu-proyecto --project mi-app --topology solo --skills all --autonomy balanced --adapters all
 .\scripts\harness\harness.ps1 doctor
 .\scripts\harness\harness.ps1 smoke-test
+.\scripts\harness\harness.ps1 skill-lock verify
+.\scripts\harness\harness.ps1 eval start --skill <skill> --task T-001
 ```
 
 ## Validar este Repositorio

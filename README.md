@@ -65,7 +65,7 @@ flowchart LR
 
 ### Phase 1 — Idea & Planning Grill (`grill-me`)
 - Interviews you one question at a time on core problem, MVP vs later phases, architecture/stack, hard constraints (security, privacy, budget), critical flows, and risks.
-- Produces `.harness/SPEC.md` and an atomic backlog in `.harness/TASKS.json` (`T-001`, `T-002`, ...) with owner roles, scope paths, and objective acceptance criteria.
+- Produces `.harness/SPEC.md` and an atomic backlog in `.harness/TASKS.json` (`T-001`, `T-002`, ...) with dependencies, scope paths, and objective acceptance criteria, and fills the project's knowledge skills (`project-knowledge`, `glossary`, optional `design-system`).
 
 ### Phase 2 — Agnostic Harness Grill
 - Picks the project's **domain skills** for the default `solo` operating model — **one agent, many skills, one independent reviewer**:
@@ -74,7 +74,7 @@ flowchart LR
   - `senior-reviewer` is the only subagent, kept for isolation rather than expertise.
   - Legacy `3`/`4`/`6` role teams remain available on request (`--topology 3|4|6`).
 - **Hard invariant:** `senior-reviewer` always runs in a **fresh context**, **strictly read-only**, on the **highest reasoning model tier**, outputting a JSON verdict validated against `review-verdict.schema.json`.
-- Optional integration of [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail) anti-bloat ladder for builders plus a `ponytail-review` pass for the Senior Reviewer.
+- Optional integration of [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail) anti-bloat ladder for implementation plus a `ponytail-review` pass for the Senior Reviewer, and a vetted search for community skills that fit your stack (inspected before install, then pinned with `skill-lock`).
 - Configures `P0/P1/P2` review policy (configurable cycle cap before human escalation), Git branching/worktree conventions, and your QA verification pyramid.
 
 ### Phase 3 — Environment Audit, Autonomy Declaration & Materialization
@@ -88,14 +88,30 @@ flowchart LR
 
 | Layer | Files | Purpose |
 | :--- | :--- | :--- |
-| **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md`, `.harness/{TASKS,autonomy}.json`, `.harness/roles/*.md` | Single source of truth for specs, backlog, handoffs, permissions, and roles |
+| **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md`, `.harness/{TASKS,autonomy,harness}.json`, `.harness/skills.lock.json`, `.harness/roles/06-senior-reviewer.md` | Single source of truth for specs, backlog, handoffs, permissions, pinned third-party skills, and the reviewer definition |
 | **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`), knowledge (`project-knowledge`, `glossary`, optional `design-system`), and optional domain skills (+ optional `ponytail`) |
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
 | **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/` (mirror) | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
 | **Cursor *(optional)*** | `.cursor/rules/00-harness.mdc`, `.cursor/rules/role-*.mdc` | Always-on SSOT pointer + glob-scoped role rules (`--adapters all`) |
 | **Gemini CLI *(optional)*** | `GEMINI.md`, `.gemini/settings.json`, `.gemini/agents/*.md` | `@AGENTS.md` pointer, hooks, and `read_only: true` reviewer (`--adapters all`) |
-| **Cross-Platform Engine** | `scripts/harness/{harness.py,harness.cmd,harness.ps1,*.sh}` | Zero-dependency Python 3 core + Unix `.sh` & Windows `.cmd`/`.ps1` wrappers (`guard`, `stop`, `verify`, `sync`, `validate-verdict`, `doctor`, `upgrade`, `smoke-test`) |
+| **Cross-Platform Engine** | `scripts/harness/{harness.py,harness.cmd,harness.ps1,*.sh}` | Zero-dependency Python 3 core + Unix `.sh` & Windows `.cmd`/`.ps1` wrappers (`guard`, `stop`, `verify`, `sync`, `validate-verdict`, `doctor`, `skill-lock`, `eval`, `mark-reviewed`, `upgrade`, `smoke-test`) |
+
+---
+
+## Keeping the Harness Healthy
+
+The generated project ships commands to keep instructions lean and skills trustworthy over time:
+
+| Command (`scripts/harness/`) | What it does |
+| :--- | :--- |
+| `doctor.sh [--model <id>]` | Health report: SSOT files, adapter drift, reviewer read-only invariant, plus `instruction_budget` (always-loaded words vs. the limit in `.harness/autonomy.json`, default 800), `third_party_skills` (locked skills still match what was vetted), and `harness_review` (model changed or last review older than 180 days) |
+| `skill-lock.sh add\|verify\|list\|remove` | Pins each vetted third-party skill in `.harness/skills.lock.json` (source, ref, date, content hash) and detects later changes |
+| `eval.sh start\|score\|clean` | A/B test: creates two git worktrees (with and without a skill), then compares verification, change size, and review verdicts into `.harness/evals/<id>/report.md`. You run the same prompt in both folders |
+| `mark-reviewed.sh --model <id>` | Records the model and date of the last harness review in `.harness/harness.json` |
+| `sync-adapters.sh` | Regenerates every CLI adapter (and the `.claude/skills/` mirror) from the SSOT |
+
+Skills grow with the project: the `skillify` skill turns your corrections and repeated review findings into skill updates, with a diff and your approval. The meta-skill's manuals cover the rest: [skill-vetting.md](./skills/harness-grill/references/skill-vetting.md) (inspect third-party skills before installing) and [harness-diet.md](./skills/harness-grill/references/harness-diet.md) (prune instructions newer models no longer need).
 
 ---
 
@@ -115,6 +131,10 @@ bash scripts/harness/doctor.sh
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
 
+# Pin a vetted third-party skill, and A/B a skill on a real task
+bash scripts/harness/skill-lock.sh add --name <skill> --source <owner>/<repo> --ref <commit-or-tag>
+bash scripts/harness/eval.sh start --skill <skill> --task T-001
+
 # Non-destructive upgrade later (preserves SPEC.md, TASKS.json, AUTONOMY.md; add --update-skills to refresh .agents/skills/)
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /path/to/your-project --dry-run
 
@@ -131,6 +151,8 @@ cd C:\path\to\your-project
 .\scripts\harness\harness.ps1 doctor
 .\scripts\harness\harness.ps1 smoke-test
 .\scripts\harness\harness.ps1 verify --fast
+.\scripts\harness\harness.ps1 skill-lock verify
+.\scripts\harness\harness.ps1 eval start --skill <skill> --task T-001
 ```
 
 ---
