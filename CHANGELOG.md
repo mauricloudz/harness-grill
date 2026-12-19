@@ -4,7 +4,16 @@ All notable changes to **Harness Grill** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Autonomy presets now do something in Claude Code:** `.harness/autonomy.json` gains `permission_preset` (`none|conservative|balanced|high-local`), `push_task_branches` (`ask|allow`) and `task_branch_prefixes` (default `feat/ fix/ chore/ docs/`; `bootstrap --branch-prefix` appends more). `sync` renders `permissions.allow` (edits, local git, harness scripts, detected stack check commands; `high-local` adds merge/pull and `gh pr` commands) and an always-on `permissions.ask` list (guardrail files, `gh pr merge`, pushes to `main`/`master`).
+- **Task-branch push policy:** with `push_task_branches: allow` the guard approves `git push [-u] origin <task-branch>` (and a bare `git push` on a task branch) and still asks for `main`, tags, `src:dst` refspecs to other branches and compound commands.
+- **`.harness/claude-settings.extra.json`:** project-specific Claude Code settings deep-merged into `.claude/settings.json` on every `sync`, so nothing needs hand-merging; generated deny/ask rules and hooks cannot be removed. `doctor` compares against the merged result.
+- `doctor` check **`claude_permissions`**: warns about over-broad allow rules (`Bash(*)`, `Bash(git push *)`, interpreter wildcards), `Write(...)` rules, and a missing `bash` on Windows.
+- Shell writes to guardrail files or `scripts/harness/**` (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`, interpreter one-liners) now require Human-in-the-Loop approval; `claude-settings.extra.json` is a protected control file.
+- `upgrade-harness` explains how to opt in to permission presets on projects whose `autonomy.json` predates them (no file is modified).
+
 ### Fixed
+- Windows: Claude Code hooks were generated as `%CLAUDE_PROJECT_DIR%\...\harness.cmd`, which Git Bash does not expand. Claude hooks now always use the bash form with `"shell": "bash"`.
 - **Guard fails closed:** the `.sh`/`.cmd`/`.ps1` launchers now probe for a real Python 3 (the Windows Store `python3` stub exits 49 and previously let every tool call through), honor `HARNESS_PYTHON`, and the guard launchers convert any exit code other than 0/2 (or a missing interpreter) into a block (exit 2). `check-stop.sh` warns and exits 0 without Python so a broken Stop hook cannot trap the agent.
 - `git -C <path> push --force`, `git -c k=v reset --hard` and other git global options no longer bypass the deny/ask patterns.
 - Conventional Commits and the AI co-authorship ban now also cover `git commit -F <file>`, `-F -`, repeated `-m` and `-m "$(cat <<'EOF' ...)"` heredocs.
@@ -12,6 +21,10 @@ All notable changes to **Harness Grill** are documented in this file.
 - Bodies of quoted heredocs (`<<'EOF'`) are no longer scanned for secret-file names (false positive on JS `p.key`).
 
 ### Changed
+- Claude Code guard denials now exit `2` with the reason on stderr (the documented blocking path) instead of printing `permissionDecision: deny` JSON; `ask` still prints JSON.
+- `permissions.deny` no longer emits `Write(...)` rules (they never match); `Edit(...)` rules cover all file-editing tools.
+- The generated `AGENTS.md` gains a short **Command form** invariant (one command per call, full `git push origin <branch>`, edit tools instead of `sed`) and `AUTONOMY.md` states the push policy truthfully.
+- `references/autonomy-profiles.md` lists only what the engine enforces; the Phase 3 interview asks the autonomy level with one line per level plus the task branch prefix.
 - Block and ask messages name the matched pattern; dependency installs add a Human-in-the-Loop sentence.
 - New ask patterns for commands that discard uncommitted work: `git checkout -- <path>`/`git checkout .`, `git restore` (without `--staged`), `git stash drop|clear`, `git clean -f`.
 - Edits to `.harness/autonomy.json`, `.claude/settings.json`, `.claude/settings.local.json` and `scripts/harness/**` through write tools now require Human-in-the-Loop approval.

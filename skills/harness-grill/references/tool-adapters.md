@@ -24,11 +24,13 @@ Harness Grill maintains one Source of Truth in `AGENTS.md` and `.harness/`, and 
 
 - **Root instructions:** `CLAUDE.md` containing `@AGENTS.md` and pointer to `.harness/`.
 - **Skills:** `.claude/skills/<skill-name>/SKILL.md`. Claude Code does **not** read `.agents/skills/`, so `sync-adapters.sh` mirrors every `.agents/skills/<skill-name>/` (the SSOT) into `.claude/skills/` with a generated-by marker. Entries without the marker (user-authored, or symlinks from `npx skills add`) are never overwritten. Edit skills only in `.agents/skills/`.
-- **Hooks & Permissions:** `.claude/settings.json`
+- **Hooks & Permissions:** `.claude/settings.json` (generated; never hand-edit)
   - Top-level `"hooks"` object with `"PreToolUse"` (`matcher: "Bash|PowerShell|Edit|Write|Read"`) and `"Stop"`.
-  - Commands invoke `"$CLAUDE_PROJECT_DIR/scripts/harness/guard-pretool.sh"` and `"$CLAUDE_PROJECT_DIR/scripts/harness/check-stop.sh"`.
+  - Hook entries always use the bash form on every OS, with `"shell": "bash"`: `"$CLAUDE_PROJECT_DIR/scripts/harness/guard-pretool.sh" --host claude` and `.../check-stop.sh`. Claude Code runs hooks through bash (Git Bash on Windows), so `%VAR%\...\harness.cmd` commands are wrong there.
   - **stdin JSON (`snake_case`):** `hook_event_name`, `cwd`, `tool_name`, `tool_input` (`command`, `file_path`), and for `Stop`: `stop_hook_active`.
-  - **Blocking output:** Structured JSON `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"|"ask"|"allow", "permissionDecisionReason": "..."}}` (exit `0`), or `exit 2` with reason on `stderr`.
+  - **Blocking output:** `deny` exits `2` with `Blocked by Harness Grill: <reason>` on `stderr` (the documented blocking path, evaluated before permission rules). `ask` prints `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "..."}}` and exits `0`.
+  - **`permissions`:** `deny` (`Read`/`Edit` of `.env*`, `*.pem`, `*.key`; `Write(...)` rules never match, so none are generated), `ask` (harness control files, `gh pr merge`, pushes to `main`/`master`) and, for `balanced`/`high-local`, `allow` generated from `permission_preset` (see [autonomy-profiles.md](./autonomy-profiles.md)). Rules are evaluated deny, then ask, then allow.
+  - **Extension file:** project-specific Claude Code settings go in `.harness/claude-settings.extra.json`. `sync` deep-merges it into the generated settings (lists: generated first, then new items; scalars: extra wins), so generated deny/ask rules and hooks cannot be removed and no hand-merge is needed after `sync`. Invalid JSON makes `sync` fail.
 - **Subagents:** `.claude/agents/<role-id>.md`
   - Markdown files with YAML frontmatter (`name`, `description`, `model`, `tools` / `disallowedTools`) generated directly from `.harness/roles/*.md`.
 
@@ -72,7 +74,7 @@ Enable with `--adapters all` or include `"gemini"` in `.harness/autonomy.json`:
 
 - Core logic runs in Python 3 stdlib (`scripts/harness/harness.py`) with zero third-party packages.
 - On **macOS / Linux / WSL / Git Bash**, `sync-adapters.sh` emits `.sh` hook wrappers.
-- On **Windows (CMD / PowerShell)**, `harness.cmd sync` (or `--os windows`) emits `harness.cmd` hook commands that resolve `py -3`, `python`, or `python3` safely without hitting the Microsoft Store stub.
+- On **Windows (CMD / PowerShell)**, `harness.cmd sync` (or `--os windows`) emits `harness.cmd` hook commands for Antigravity, Codex and Gemini (Claude Code always gets the bash form and needs Git Bash on `PATH`) that resolve `py -3`, `python`, or `python3` safely without hitting the Microsoft Store stub.
 - Run `doctor` (`bash scripts/harness/doctor.sh` or `scripts\harness\harness.cmd doctor`) anytime to detect OS hook mismatch or adapter drift.
 
 ---

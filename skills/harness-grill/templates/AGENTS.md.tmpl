@@ -16,6 +16,7 @@ Read in order: `git status` and current branch → `.harness/PROGRESS.md` → th
 - **Keep it small (`Ponytail` = `{{PONYTAIL_ENABLED}}`):** reuse what exists before adding abstractions or packages; never trade away validation, security, error handling, or accessibility.
 - **Commits:** Conventional Commits in the author's voice, never with AI co-authorship trailers.
 - **Autonomy:** obey `.harness/AUTONOMY.md`; never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env*`, `*.pem`, `*.key`).
+- **Command form:** one command per call, no `cd … &&` prefix (use `-C`, `--prefix` or absolute paths); push with the full `git push origin <branch>`; change files with the edit tools, not `sed` or scripts. Permission rules match the command text, so other forms prompt the human.
 - **Handoff:** update `.harness/PROGRESS.md` before ending a session (`session-handoff` skill).
 
 ## Asking the Human

@@ -11,6 +11,7 @@
 - Editing files within the assigned role's `write_paths` on task branches (`feat/T-XXX`).
 - Running local deterministic verification (`scripts/harness/verify.sh`, typecheck, lint, unit tests, local builds).
 - Creating local branches and concise Conventional Commits (without AI co-authorship trailers).
+{{PUSH_ALLOW_LINE}}
 
 ## 2. Hard-Blocked Actions (`PreToolUse` Automatic Deny)
 Enforced deterministically across Antigravity, Claude Code, and Codex:
@@ -25,9 +26,13 @@ Enforced deterministically across Antigravity, Claude Code, and Codex:
 Agents must pause and get explicit human confirmation (per **Asking the Human** in `AGENTS.md`) before:
 1. Applying schema or security/RLS migrations against remote environments.
 2. Installing new runtime dependencies or third-party skills, or provisioning paid third-party services.
-3. Running `git push` to remote repositories or deploying to staging/production.
+3. {{PUSH_GATE_LINE}}
 4. Modifying `.harness/SPEC.md` or `.harness/AUTONOMY.md`.
 5. Continuing a task that exceeded `{{MAX_REVIEW_CYCLES}}` Builder ↔ Senior Reviewer cycles.
 
 ## 4. Stop Hook Policy (`check-stop.sh`)
 - On session end, checks whether tracked source files changed without updating `.harness/PROGRESS.md` and prompts/warns according to `.harness/autonomy.json`.
+
+## 5. Claude Code Permissions
+- `permission_preset` in `.harness/autonomy.json` (`{{AUTONOMY_PROFILE}}` at bootstrap) generates the `allow`/`ask`/`deny` rules in `.claude/settings.json` on every `sync-adapters.sh`.
+- Project-specific Claude Code permissions or settings go in `.harness/claude-settings.extra.json`; they are merged into the generated settings and cannot remove generated deny/ask rules or hooks. Changing that file needs human approval.

@@ -21,7 +21,12 @@ Inspect and briefly report:
 ### Step 3.2 — Explicit Autonomy Declaration & Permission Approval Gate
 Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and require explicit approval before writing hooks or configs:
 
-1. **Selected autonomy tier** (`conservative` | `balanced` | `high-local` | `custom`).
+1. **Selected autonomy tier**, asked as one multiple-choice question with one line per level saying what it allows without asking, `balanced` first as `(Recommended)`:
+   - `balanced` — Claude Code edits, local git (add/commit/branch), the project's test/lint/build scripts, and pushing its own task branches; asks before pushing `main`, installing packages, or merging.
+   - `conservative` — nothing is pre-approved in Claude Code: every edit, commit and push prompts as usual (Stop hook blocks on stale `PROGRESS.md`).
+   - `high-local` — `balanced` plus any package script, `git merge`/`pull --ff-only`, and `gh pr create/edit/view`; still asks to merge PRs or push `main`.
+
+   Also ask the **task branch prefix** if the user's convention is not `feat/` (e.g. `tarea/`) and pass it as `--branch-prefix`.
 2. **Hard-blocked actions (`PreToolUse` denylist — automatic deny across all 3 CLIs):**
    - Destructive shell commands (`rm -rf /`, `git push --force`, `git reset --hard`, `DROP TABLE`, `TRUNCATE`, remote DB resets).
    - Reading or writing secret files (`.env`, `.env.local`, `.env.production`, `*.pem`, `*.key`; `.env.example` stays allowed).
@@ -47,6 +52,7 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
   --topology "solo" \
   --skills "<none|all|frontend-ui,backend-db,ai-integrations,e2e-verify,design-system>" \
   --autonomy "<conservative|balanced|high-local>" \
+  --branch-prefix "<only if not feat/, e.g. tarea/>" \
   --max-cycles "<3>" \
   --ponytail "<true|false>" \
   --adapters "antigravity,claude,codex"

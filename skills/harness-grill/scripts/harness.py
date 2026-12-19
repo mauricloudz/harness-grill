@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -46,11 +47,18 @@ TOPOLOGIES = ("solo", "3", "4", "6")
 DEFAULT_INSTRUCTION_BUDGET_WORDS = 800
 SKILL_MIRROR_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh (mirror of .agents/skills) -->"
 
+PERMISSION_PRESETS = ("none", "conservative", "balanced", "high-local")
+DEFAULT_TASK_BRANCH_PREFIXES = ("feat/", "fix/", "chore/", "docs/")
+CLAUDE_EXTRA_SETTINGS_REL = ".harness/claude-settings.extra.json"
+
 DEFAULT_POLICY: dict[str, Any] = {
     "profile": "balanced",
     "max_review_cycles": 3,
     "protect_committed_migrations": True,
     "stop_hook_mode": "warn",
+    "permission_preset": "none",
+    "push_task_branches": "ask",
+    "task_branch_prefixes": list(DEFAULT_TASK_BRANCH_PREFIXES),
     "adapters": list(DEFAULT_ADAPTERS),
     "deny_command_patterns": [
         r"(^|[;&|\s])rm\s+-[a-zA-Z]*r[a-zA-Z]*f\s+(/|~|/\*|\.git)(\s|$)",
@@ -361,6 +369,152 @@ def cmd_audit(args: argparse.Namespace) -> int:
 # Subcommand: sync (SSOT -> Thin Adapters)
 # ---------------------------------------------------------------------------
 
+def normalize_branch_prefix(raw: str) -> str:
+    prefix = raw.strip().replace("\\", "/")
+    if not prefix:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", prefix) or ".." in prefix or prefix.startswith(("/", "-")):
+        raise ValueError(f"invalid branch prefix {raw!r} (letters, digits, '.', '_', '-' and '/' only)")
+    return prefix if prefix.endswith("/") else prefix + "/"
+
+
+def effective_branch_prefixes(policy: dict[str, Any]) -> list[str]:
+    raw = policy.get("task_branch_prefixes")
+    items = raw if isinstance(raw, list) else list(DEFAULT_TASK_BRANCH_PREFIXES)
+    out: list[str] = []
+    for item in items:
+        try:
+            norm = normalize_branch_prefix(str(item))
+        except ValueError:
+            continue
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def dedupe(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def with_args(base: str) -> list[str]:
+    """A Claude Code Bash rule for `base` both exact and with trailing arguments."""
+    return [f"Bash({base})", f"Bash({base} *)"]
+
+
+def detect_stack_allow_rules(root: Path, preset: str) -> list[str]:
+    """Check/test/build command rules for the stacks detected from files in the project root."""
+    rules: list[str] = []
+    if (root / "package.json").is_file():
+        if (root / "pnpm-lock.yaml").is_file():
+            pm = "pnpm"
+        elif (root / "yarn.lock").is_file():
+            pm = "yarn"
+        elif (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
+            pm = "bun"
+        else:
+            pm = "npm"
+        try:
+            pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pkg = {}
+        scripts = pkg.get("scripts") if isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) else {}
+        for name in ("test", "lint", "typecheck", "build", "format", "check"):
+            if name in scripts:
+                rules += with_args(f"{pm} run {name}")
+                if name == "test":
+                    rules += with_args(f"{pm} test")
+        if preset == "high-local":
+            rules.append(f"Bash({pm} run *)")
+    if any((root / f).is_file() for f in ("pyproject.toml", "requirements.txt", "setup.py")):
+        rules += ["Bash(pytest)", "Bash(pytest *)", "Bash(python -m pytest *)", "Bash(python3 -m pytest *)",
+                  "Bash(ruff *)", "Bash(mypy *)"]
+    if (root / "go.mod").is_file():
+        rules += ["Bash(go test *)", "Bash(go build *)", "Bash(go vet *)"]
+    if (root / "Cargo.toml").is_file():
+        rules += [f"Bash(cargo {c} *)" for c in ("test", "build", "check", "clippy", "fmt")]
+    return rules
+
+
+def build_claude_permissions(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
+    """Generate `permissions` for .claude/settings.json from the autonomy policy (deny, ask, allow)."""
+    preset = str(policy.get("permission_preset") or "none")
+    env_names = (".env", ".env.local", ".env.development", ".env.staging", ".env.production")
+    deny = [f"{tool}({name})" for tool in ("Read", "Edit") for name in env_names] + ["Read(*.pem)", "Read(*.key)"]
+    ask = [
+        "Edit(/.harness/autonomy.json)",
+        f"Edit(/{CLAUDE_EXTRA_SETTINGS_REL})",
+        "Edit(/.claude/settings.json)",
+        "Edit(/.claude/settings.local.json)",
+        "Edit(/scripts/harness/**)",
+        "Bash(gh pr merge *)",
+    ]
+    for branch in ("main", "master"):
+        ask += [f"Bash(git push origin {branch})", f"Bash(git push origin {branch} *)", f"Bash(git push -u origin {branch})"]
+    # Ask rules outrank allow rules, so the task-branch allow rules below can never auto-approve a
+    # `src:dst` refspec or a second refspec (e.g. `git push origin feat/x:main`, `git push origin feat/a main`).
+    ask += ["Bash(git push *:*)", "Bash(git push origin * *)", "Bash(git push -u origin * *)"]
+    permissions: dict[str, Any] = {"deny": deny, "ask": ask}
+
+    if preset in ("balanced", "high-local"):
+        allow = ["Edit(/**)"]
+        for sub in ("status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "fetch"):
+            allow += with_args(f"git {sub}")
+        allow += [f"Bash(git {c} *)" for c in ("add", "commit", "switch", "checkout -b", "restore --staged", "mv")]
+        for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters"):
+            allow += with_args(f"bash scripts/harness/{script}.sh")
+        allow += detect_stack_allow_rules(root, preset)
+        if str(policy.get("push_task_branches")) == "allow":
+            for prefix in effective_branch_prefixes(policy):
+                allow += [f"Bash(git push origin {prefix}*)", f"Bash(git push -u origin {prefix}*)"]
+        if preset == "high-local":
+            allow += ["Bash(git merge *)"] + with_args("git pull --ff-only")
+            allow += ["Bash(git stash push *)", "Bash(git stash list)"]
+            allow += [f"Bash(gh pr {c} *)" for c in ("create", "edit", "ready", "view")]
+            allow += ["Bash(gh pr status)", "Bash(gh pr checks *)", "Bash(gh pr diff *)"]
+        permissions["allow"] = dedupe(allow)
+    return permissions
+
+
+def deep_merge_settings(base: Any, extra: Any) -> Any:
+    """Merge the project extension into generated settings: dicts recurse, lists append unseen items
+    (generated first), scalars from `extra` win. Generated containers can never be replaced by a scalar."""
+    if isinstance(base, dict):
+        if not isinstance(extra, dict):
+            return base
+        merged = dict(base)
+        for key, value in extra.items():
+            merged[key] = deep_merge_settings(base[key], value) if key in base else value
+        return merged
+    if isinstance(base, list):
+        if not isinstance(extra, list):
+            return base
+        merged_list = list(base)
+        for item in extra:
+            if not any(json.dumps(item, sort_keys=True) == json.dumps(x, sort_keys=True) for x in merged_list):
+                merged_list.append(item)
+        return merged_list
+    return extra
+
+
+def load_claude_extra_settings(root: Path) -> dict[str, Any] | None:
+    path = root / CLAUDE_EXTRA_SETTINGS_REL
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{CLAUDE_EXTRA_SETTINGS_REL} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{CLAUDE_EXTRA_SETTINGS_REL} must contain a JSON object")
+    return data
+
+
 def render_adapter_files(
     root: Path,
     adapters: list[str] | None = None,
@@ -398,11 +552,13 @@ def render_adapter_files(
     # Hook command builders per OS
     def hook_cmd(host: str, kind: str) -> str:
         # kind: "guard" or "stop"
+        if host == "claude":
+            # Claude Code runs hooks through bash (Git Bash on Windows), so the bash form is right on every OS.
+            script_name = "guard-pretool.sh" if kind == "guard" else "check-stop.sh"
+            return f"\"$CLAUDE_PROJECT_DIR/scripts/harness/{script_name}\" --host claude"
         if resolved_os == "windows":
             if host == "antigravity":
                 return f"..\\scripts\\harness\\harness.cmd {kind} --host antigravity"
-            if host == "claude":
-                return f"\"%CLAUDE_PROJECT_DIR%\\scripts\\harness\\harness.cmd\" {kind} --host claude"
             if host == "gemini":
                 return f"scripts\\harness\\harness.cmd {kind} --host gemini"
             return f"scripts\\harness\\harness.cmd {kind} --host codex"
@@ -410,8 +566,6 @@ def render_adapter_files(
             script_name = "guard-pretool.sh" if kind == "guard" else "check-stop.sh"
             if host == "antigravity":
                 return f"../scripts/harness/{script_name} --host antigravity"
-            if host == "claude":
-                return f"\"$CLAUDE_PROJECT_DIR/scripts/harness/{script_name}\" --host claude"
             if host == "gemini":
                 return f"bash scripts/harness/{script_name} --host gemini"
             return f"\"$(git rev-parse --show-toplevel)/scripts/harness/{script_name}\" --host codex"
@@ -451,14 +605,8 @@ def render_adapter_files(
             "> Thin adapter generated by `scripts/harness/sync-adapters.sh`.\n"
             "> Keep all edits in `AGENTS.md` and `.harness/`; do not duplicate instructions here.\n"
         )
-        claude_settings = {
-            "permissions": {
-                "deny": [
-                    f"{tool}({name})"
-                    for tool in ("Read", "Edit", "Write")
-                    for name in (".env", ".env.local", ".env.development", ".env.staging", ".env.production")
-                ] + ["Read(*.pem)", "Read(*.key)"]
-            },
+        claude_settings: dict[str, Any] = {
+            "permissions": build_claude_permissions(root, autonomy),
             "hooks": {
                 "PreToolUse": [
                     {
@@ -467,6 +615,7 @@ def render_adapter_files(
                             {
                                 "type": "command",
                                 "command": hook_cmd("claude", "guard"),
+                                "shell": "bash",
                             }
                         ],
                     }
@@ -477,12 +626,16 @@ def render_adapter_files(
                             {
                                 "type": "command",
                                 "command": hook_cmd("claude", "stop"),
+                                "shell": "bash",
                             }
                         ]
                     }
                 ],
             },
         }
+        extra_settings = load_claude_extra_settings(root)
+        if extra_settings:
+            claude_settings = deep_merge_settings(claude_settings, extra_settings)
         files[".claude/settings.json"] = json.dumps(claude_settings, indent=2) + "\n"
 
     # 3. OpenAI Codex
@@ -907,6 +1060,7 @@ PROTECTED_CONTROL_FILES = (
     ".harness/autonomy.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
+    CLAUDE_EXTRA_SETTINGS_REL,
 )
 
 
@@ -923,6 +1077,139 @@ def is_protected_control_path(fp: str, repo_root: Path) -> bool:
         rel = norm[2:] if norm.startswith("./") else norm
     rel = rel.lower()
     return rel in PROTECTED_CONTROL_FILES or rel.startswith("scripts/harness/")
+
+
+_PUSH_SINGLE_RE = re.compile(r"\s*git\s+push(?:\s+(?P<rest>.*))?\Z", re.DOTALL)
+_PUSH_ALLOWED_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--no-verify", "--verify"})
+_BRANCH_NAME_RE = re.compile(r"[\w./-]+\Z")
+
+
+def git_dash_c_dirs(command: str) -> list[str]:
+    """Directories passed as `git -C <dir>` before the subcommand of the first git invocation."""
+    m = _GIT_GLOBAL_OPTS_RE.search(command)
+    if not m:
+        return []
+    return [a.strip("'\"") for a in re.findall(r"-C\s+(" + _GIT_ARG + r")", m.group(1))]
+
+
+def push_targets_task_branches(
+    command: str,
+    prefixes: list[str],
+    resolve_current_branch: Any,
+) -> bool:
+    """True only when `command` is exactly one `git push` whose every target is a task branch.
+
+    `resolve_current_branch(dirs)` receives the `git -C` directories of the original command and returns the
+    checked-out branch name (or None). Anything unusual (force-ish flags, tags, deletes, `+refspec`, extra
+    commands, unparsable quoting) returns False so the caller falls back to asking the human.
+    """
+    if not prefixes:
+        return False
+    norm = normalize_git_command(command)
+    if len(re.findall(r"(?<![\w.-])git\s+push(?=\s|$)", norm)) != 1:
+        return False
+    m = _PUSH_SINGLE_RE.fullmatch(norm)
+    if not m:
+        return False
+    rest = m.group("rest") or ""
+    if re.search(r"[;&|<>`$()\n\r]", rest):
+        return False
+    try:
+        tokens = shlex.split(rest)
+    except ValueError:
+        return False
+
+    positional: list[str] = []
+    for tok in tokens:
+        if tok.startswith("-"):
+            if tok not in _PUSH_ALLOWED_FLAGS:
+                return False
+        else:
+            positional.append(tok)
+
+    def is_task_branch(name: str) -> bool:
+        return (
+            bool(_BRANCH_NAME_RE.match(name)) and ".." not in name
+            and any(name.startswith(p) and len(name) > len(p) for p in prefixes)
+        )
+
+    current: list[str | None] = []
+
+    def current_branch() -> str | None:
+        if not current:
+            current.append(resolve_current_branch(git_dash_c_dirs(command)))
+        return current[0]
+
+    if positional and (positional[0].startswith("+") or ":" in positional[0] or positional[0].startswith("-")):
+        return False
+    refspecs = positional[1:]
+    if not refspecs:
+        branch = current_branch()
+        return bool(branch) and is_task_branch(str(branch))
+    for spec in refspecs:
+        if spec.startswith("+"):
+            return False
+        src, sep, dst = spec.partition(":")
+        sides = [src, dst] if sep else [src]
+        for side in sides:
+            if not side:
+                return False
+            if side == "HEAD":
+                branch = current_branch()
+                if not branch or not is_task_branch(str(branch)):
+                    return False
+            elif not is_task_branch(side):
+                return False
+    return True
+
+
+_SHELL_WRITE_COMMANDS = frozenset({"tee", "mv", "cp", "rm", "chmod", "truncate", "ln", "install", "dd"})
+_INTERPRETER_RE = re.compile(r"(?<![\w./-])(?:python[\d.]*|node|ruby|perl)(?![\w./-])")
+_REDIRECT_RE = re.compile(r"(?:\d*>>?|&>>?|>\|)\s*(" + _GIT_ARG + r")")
+
+
+def is_guardrail_path(token: str, repo_root: Path) -> bool:
+    tok = token.strip().strip("'\"")
+    if "=" in tok and not tok.startswith(("=", "-")):
+        tok = tok.rsplit("=", 1)[1].strip("'\"")
+    if not tok or tok.startswith("&"):
+        return False
+    if tok.replace("\\", "/").rstrip("/").lower().lstrip("./") == "scripts/harness":
+        return True
+    return is_protected_control_path(tok, repo_root)
+
+
+def shell_writes_guardrails(command: str, repo_root: Path) -> bool:
+    """Detect shell commands that change harness guardrail files or scripts/harness/**."""
+    # (i) redirections into a protected path
+    for m in _REDIRECT_RE.finditer(strip_quoted_heredoc_bodies(command)):
+        if is_guardrail_path(m.group(1), repo_root):
+            return True
+    # (ii) write-capable commands naming a protected path
+    for segment in re.split(r"[;&|\n]+", strip_quoted_heredoc_bodies(command)):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        words = [w for w in words if not re.fullmatch(r"[A-Za-z_]\w*=\S*", w)]
+        while words and words[0] in ("sudo", "command", "env", "nohup"):
+            words = words[1:]
+        if not words:
+            continue
+        head = Path(words[0]).name
+        writes = head in _SHELL_WRITE_COMMANDS
+        if head == "sed":
+            writes = any(w == "--in-place" or w.startswith("--in-place=") or (w.startswith("-") and not w.startswith("--") and "i" in w) for w in words[1:])
+        elif head == "perl":
+            writes = any(w.startswith("-") and not w.startswith("--") and "i" in w for w in words[1:])
+        if writes and any(is_guardrail_path(w, repo_root) for w in words[1:]):
+            return True
+    # (iii) interpreter one-liners / heredocs naming a protected control file
+    if _INTERPRETER_RE.search(command) and (re.search(r"\s-[A-Za-z]*[ce](\s|$)", command) or "<<" in command):
+        text = command.replace("\\", "/").lower()
+        if any(f in text for f in PROTECTED_CONTROL_FILES):
+            return True
+    return False
 
 
 def cmd_guard(args: argparse.Namespace) -> int:
@@ -949,7 +1236,11 @@ def cmd_guard(args: argparse.Namespace) -> int:
             print(json.dumps(out))
             return 0
         if host == "claude":
-            if decision in ("deny", "ask"):
+            if decision == "deny":
+                # Documented blocking path: exit 2 with the reason on stderr, before permission rules run.
+                sys.stderr.write(f"Blocked by Harness Grill: {reason or 'Policy decision: deny'}\n")
+                return 2
+            if decision == "ask":
                 print(json.dumps({
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
@@ -1072,6 +1363,9 @@ def cmd_guard(args: argparse.Namespace) -> int:
             if rx.search(norm_command) or rx.search(command):
                 return emit("deny", f"Destructive command blocked by .harness/AUTONOMY.md policy (matched '{pat}').")
 
+        if shell_writes_guardrails(command, repo_root):
+            return emit("ask", "Editing the harness guardrails requires Human-in-the-Loop approval.")
+
         if re.search(r"(^|[;&|\s])git\s+commit(\s|$)", norm_command):
             git_policy = policy.get("git_policy") or {}
             cwd_hint = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else None
@@ -1096,6 +1390,25 @@ def cmd_guard(args: argparse.Namespace) -> int:
                         "deny",
                         f"Commit message '{first_line}' must follow Conventional Commits (e.g. 'feat: add endpoint').",
                     )
+
+        if (
+            policy.get("push_task_branches") == "allow"
+            and re.search(r"(?<![\w.-])git\s+push(\s|$)", norm_command)
+        ):
+            cwd_val = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else None
+            base_dir = str(cwd_val or repo_root)
+
+            def resolve_branch(dirs: list[str]) -> str | None:
+                work = base_dir
+                for d in dirs:
+                    work = d if os.path.isabs(d) else os.path.join(work, d)
+                res = run_capture(["git", "-C", work, "rev-parse", "--abbrev-ref", "HEAD"])
+                if res.returncode != 0 or not res.stdout.strip():
+                    res = run_capture(["git", "-C", work, "symbolic-ref", "--short", "-q", "HEAD"])  # unborn branch
+                return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+            if push_targets_task_branches(command, effective_branch_prefixes(policy), resolve_branch):
+                return emit("allow")
 
         for pat in policy.get("ask_command_patterns", []):
             rx = re.compile(convert_posix_classes(pat), re.IGNORECASE)
@@ -1900,6 +2213,32 @@ def cmd_skill_lock(args: argparse.Namespace) -> int:
     return 0
 
 
+_OVERBROAD_ALLOW_RES = (
+    re.compile(r"^Bash(\(\s*\*?\s*\))?$"),
+    re.compile(r"^Bash\(git\s?\*\)$"),
+    re.compile(r"^Bash\(git push\s?\*\)$"),
+    re.compile(r"^Bash\((?:python[\d.]*|node|ruby|perl|bash|sh|zsh)\s?\*\)$"),
+)
+
+
+def claude_permissions_check(settings: dict[str, Any], policy: dict[str, Any]) -> tuple[str, str, str]:
+    """Doctor check for the final (merged) Claude Code permission rules."""
+    perms = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+    allow = [r for r in perms.get("allow", []) if isinstance(r, str)] if isinstance(perms.get("allow"), list) else []
+    problems = [r for r in allow if any(rx.match(r.strip()) for rx in _OVERBROAD_ALLOW_RES)]
+    for kind in ("allow", "ask", "deny"):
+        rules = perms.get(kind) if isinstance(perms.get(kind), list) else []
+        problems += [f"{r} (in {kind}; Write rules never match, use Edit)" for r in rules if isinstance(r, str) and r.startswith("Write(")]
+    notes: list[str] = []
+    if problems:
+        notes.append("Over-broad or ineffective Claude Code rules: " + "; ".join(problems))
+    if is_windows() and not shutil.which("bash"):
+        notes.append("bash not found on PATH: Claude Code hooks need Git Bash on Windows, so the guard cannot run")
+    if notes:
+        return ("WARN", "claude_permissions", " | ".join(notes))
+    return ("PASS", "claude_permissions", f"preset '{policy.get('permission_preset', 'none')}' with {len(allow)} allow rule(s); no over-broad rules")
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.target).resolve() if args.target else resolve_repo_root()
     checks: list[dict[str, str]] = []
@@ -1929,6 +2268,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for jf in [
         ".harness/TASKS.json",
         ".harness/autonomy.json",
+        CLAUDE_EXTRA_SETTINGS_REL,
         ".harness/contracts/review-verdict.schema.json",
         ".agents/hooks.json",
         ".claude/settings.json",
@@ -1989,7 +2329,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             else:
                 actual = disk_p.read_text(encoding="utf-8")
                 if actual != expected:
-                    if rel.endswith(("hooks.json", "settings.json")) and (
+                    if rel.endswith(("hooks.json", "settings.json")) and rel != ".claude/settings.json" and (
                         (".cmd" in actual and not is_windows()) or (".sh" in actual and is_windows())
                     ):
                         os_mismatch.append(rel)
@@ -2008,6 +2348,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             record("WARN", "adapter_drift", f"Out-of-sync adapter(s): {', '.join(drifted)} (run sync-adapters)")
         else:
             record("PASS", "adapter_drift", "All generated thin adapters match .harness/ SSOT")
+
+        if "claude" in active_adapters and ".claude/settings.json" in expected_files:
+            record(*claude_permissions_check(json.loads(expected_files[".claude/settings.json"]), policy))
     except Exception as exc:
         record("FAIL", "adapter_drift", f"Could not render adapters: {exc}")
 
@@ -2224,6 +2567,26 @@ def topology_replacements(topology: str, domain_skills: list[str]) -> dict[str, 
     }
 
 
+def push_allow_line(push_task_branches: str, prefixes: list[str]) -> str:
+    if push_task_branches == "allow":
+        listed = ", ".join(f"`{p}`" for p in prefixes)
+        return (
+            f"- Pushing task branches ({listed}) with `git push origin <branch>`; pushes to `main` or other "
+            "branches, force pushes and merges still need approval."
+        )
+    return "- `git push` is not pre-approved (see HITL gate 3)."
+
+
+def push_gate_line(push_task_branches: str, prefixes: list[str]) -> str:
+    if push_task_branches == "allow":
+        listed = ", ".join(f"`{p}`" for p in prefixes)
+        return (
+            f"Pushing `main` or any non-task branch, tags, force pushes, merging pull requests, or deploying to "
+            f"staging/production (pushing task branches {listed} is pre-approved)."
+        )
+    return "Running `git push` to remote repositories or deploying to staging/production."
+
+
 def cmd_bootstrap(args: argparse.Namespace) -> int:
     if args.topology not in TOPOLOGIES:
         sys.stderr.write(f"Error: --topology must be solo, 3, 4, or 6 (got {args.topology!r})\n")
@@ -2239,6 +2602,17 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     if args.max_cycles < 1:
         sys.stderr.write("Error: --max-cycles must be >= 1\n")
         return 1
+    branch_prefixes = list(DEFAULT_TASK_BRANCH_PREFIXES)
+    try:
+        for raw_group in getattr(args, "branch_prefix", None) or []:
+            for raw in str(raw_group).split(","):
+                norm = normalize_branch_prefix(raw)
+                if norm and norm not in branch_prefixes:
+                    branch_prefixes.append(norm)
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+    push_task_branches = "ask" if args.autonomy == "conservative" else "allow"
 
     try:
         adapters = parse_adapters_arg(args.adapters)
@@ -2272,6 +2646,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         "{{DATE}}": today,
         "{{STOP_HOOK_MODE}}": stop_mode,
         "{{ADAPTERS_JSON}}": json.dumps(adapters),
+        "{{PERMISSION_PRESET}}": args.autonomy,
+        "{{PUSH_TASK_BRANCHES}}": push_task_branches,
+        "{{TASK_BRANCH_PREFIXES_JSON}}": json.dumps(branch_prefixes),
+        "{{PUSH_ALLOW_LINE}}": push_allow_line(push_task_branches, branch_prefixes),
+        "{{PUSH_GATE_LINE}}": push_gate_line(push_task_branches, branch_prefixes),
     }
     replacements.update(topology_replacements(args.topology, domain_skills))
 
@@ -2341,6 +2720,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     print(f"  Topology:  {topology_label(args.topology)} (includes read-only senior-reviewer)")
     print(f"  Skills:    {', '.join(list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + domain_skills)}")
     print(f"  Autonomy:  {args.autonomy} (policy: .harness/AUTONOMY.md)")
+    print(f"  Claude permission preset: {args.autonomy}; push_task_branches: {push_task_branches}; "
+          f"task_branch_prefixes: {', '.join(branch_prefixes)}")
     print(f"  Adapters:  {', '.join(adapters)}")
     if is_windows():
         print("  Next step: scripts\\harness\\harness.cmd smoke-test && scripts\\harness\\harness.cmd verify --fast")
@@ -2578,6 +2959,18 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         print(f"\nDry run complete ({updated} planned change(s)). Would run sync and smoke-test.")
         return 0
 
+    try:
+        existing_policy = json.loads((target_dir / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing_policy = {}
+    if isinstance(existing_policy, dict) and "permission_preset" not in existing_policy:
+        print(
+            "\nNote: Claude Code permission presets are opt-in for existing projects, so no allow rules were added.\n"
+            "  To enable them, set \"permission_preset\": \"<conservative|balanced|high-local>\" and, to let the agent push\n"
+            "  its own task branches, \"push_task_branches\": \"allow\" in .harness/autonomy.json, then run\n"
+            "  scripts/harness/sync-adapters.sh. Project-specific rules go in .harness/claude-settings.extra.json."
+        )
+
     print("\nRegenerating thin CLI adapters...")
     rc = cmd_sync(argparse.Namespace(target=str(target_dir), adapters=None, os="auto"))
     if rc != 0:
@@ -2703,7 +3096,12 @@ def run_project_suite(repo: Path) -> None:
     assert_true(ag_guard("read_file", {"Path": str(repo / ".env.local")})["decision"] == "deny", "did not deny .env.local")
     assert_true(ag_guard("read_file", {"Path": r"C:\projects\app\.env.production"})["decision"] == "deny", "did not deny Windows .env path")
     assert_true(ag_guard("write_file", {"Path": str(repo / ".env.example")})["decision"] == "allow", "did not allow .env.example")
-    assert_true(ag_guard("run_command", {"CommandLine": "git push origin feat/T-001"})["decision"] == "ask", "did not ask on git push")
+    push_expect = "allow" if policy.get("push_task_branches") == "allow" else "ask"
+    assert_true(
+        ag_guard("run_command", {"CommandLine": "git push origin feat/T-001"})["decision"] == push_expect,
+        f"git push of a task branch should be '{push_expect}' for this policy",
+    )
+    assert_true(ag_guard("run_command", {"CommandLine": "git push origin main"})["decision"] == "ask", "did not ask on git push main")
     assert_true(
         ag_guard("run_command", {"CommandLine": 'git commit -m "feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'})["decision"] == "deny",
         "did not deny AI co-authorship trailer",
@@ -2719,7 +3117,8 @@ def run_project_suite(repo: Path) -> None:
     # 4b. git global options cannot bypass deny/ask patterns
     assert_true(ag_decision("git -C /tmp/x push --force origin main") == "deny", "did not deny git -C push --force")
     assert_true(ag_decision("git -C . reset --hard HEAD~1") == "deny", "did not deny git -C reset --hard")
-    assert_true(ag_decision("git -c user.name=x push origin feat/T-1") == "ask", "did not ask on git -c push")
+    assert_true(ag_decision("git -c user.name=x push origin feat/T-1") == push_expect, "git -c push decision does not follow the push policy")
+    assert_true(ag_decision("git -c user.name=x push origin main") == "ask", "did not ask on git -c push main")
     print("PASS: git global options (-C/-c) are normalized before pattern matching")
 
     # 4c. commit message extraction: -F file, heredoc, Unicode scope
@@ -2775,13 +3174,29 @@ def run_project_suite(repo: Path) -> None:
     assert_true(ag_guard("write_file", {"Path": str(repo / "src" / "a.js")})["decision"] == "allow", "did not allow a normal write")
     print("PASS: edits to harness guardrails require HITL approval")
 
+    # 4g. shell writes to harness guardrails are HITL-gated; reads and running the scripts are not
+    for risky in (
+        "echo x > .harness/autonomy.json",
+        "echo x >> .harness/claude-settings.extra.json",
+        "sed -i s/a/b/ .claude/settings.json",
+        "tee scripts/harness/guard-pretool.sh",
+        "rm scripts/harness/verify.sh",
+        "cp /tmp/x .claude/settings.local.json",
+        "python3 -c \"open('.harness/autonomy.json','w')\"",
+        "node - <<'EOF'\nrequire('fs').writeFileSync('.claude/settings.json','{}')\nEOF",
+    ):
+        assert_true(ag_decision(risky) == "ask", f"did not ask on guardrail shell write: {risky!r}")
+    for safe in ("cat .harness/autonomy.json", "jq . .claude/settings.json", "bash scripts/harness/doctor.sh > out.log"):
+        assert_true(ag_decision(safe) == "allow", f"blocked a harmless guardrail read or script run: {safe!r}")
+    print("PASS: shell writes to harness guardrails require HITL approval (reads and script runs stay allowed)")
+
     # 5. Claude Code PreToolUse payloads
     r = run_harness_sub(
         engine,
         ["guard", "--host", "claude"],
         stdin_text=json.dumps({"hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "psql -c 'DROP TABLE users;'"}}),
     )
-    assert_true('"permissionDecision": "deny"' in r.stdout, f"Claude did not deny DROP TABLE: {r.stdout}")
+    assert_true(r.returncode == 2 and "Blocked by Harness Grill" in r.stderr and r.stdout.strip() == "", f"Claude did not block DROP TABLE with exit 2: {r.returncode} {r.stdout} {r.stderr}")
     r = run_harness_sub(
         engine,
         ["guard", "--host", "claude"],
@@ -2793,12 +3208,29 @@ def run_project_suite(repo: Path) -> None:
     r = run_harness_sub(
         engine,
         ["guard", "--host", "claude"],
+        stdin_text=json.dumps({"hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "cat .env"}}),
+    )
+    assert_true(
+        r.returncode == 2 and r.stdout.strip() == "" and "Blocked by Harness Grill" in r.stderr and ".env" in r.stderr,
+        f"Claude deny must exit 2 with the reason on stderr and empty stdout: {r.returncode} {r.stdout!r} {r.stderr!r}",
+    )
+    r = run_harness_sub(
+        engine,
+        ["guard", "--host", "claude"],
+        stdin_text=json.dumps({"hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "npm install left-pad"}}),
+    )
+    assert_true(r.returncode == 0 and '"permissionDecision": "ask"' in r.stdout, f"Claude ask must print JSON with exit 0: {r.returncode} {r.stdout}")
+    print("PASS: Claude Code deny blocks with exit 2 + stderr; ask keeps JSON + exit 0")
+
+    r = run_harness_sub(
+        engine,
+        ["guard", "--host", "claude"],
         stdin_text=json.dumps({
             "hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "PowerShell",
             "tool_input": {"command": "Remove-Item -Recurse -Force C:\\"},
         }),
     )
-    assert_true('"permissionDecision": "deny"' in r.stdout, f"Claude did not deny PowerShell Remove-Item: {r.stdout}")
+    assert_true(r.returncode == 2 and "Blocked by Harness Grill" in r.stderr, f"Claude did not block PowerShell Remove-Item with exit 2: {r.returncode} {r.stderr}")
     print("PASS: Claude Code PowerShell tool payload is guarded")
 
     # 5b. launchers fail closed when the interpreter is broken (e.g. Windows Store python stub exits 49)
@@ -2930,6 +3362,177 @@ def run_project_suite(repo: Path) -> None:
     ver = run_harness_sub(engine, ["verify", "--fast", "--target", str(repo)])
     assert_true(ver.returncode == 0, f"verify --fast failed: {ver.stdout}\n{ver.stderr}")
     print("PASS: verify --fast passed")
+
+
+def run_autonomy_selftests(tmp_base: Path) -> None:
+    """Permission presets, push policy, extension file and doctor check on freshly bootstrapped fixtures."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, autonomy: str, branch_prefix: list[str] | None = None) -> Path:
+        proj = tmp_base / name
+        rc = cmd_bootstrap(argparse.Namespace(
+            target=str(proj), project=name, topology="solo", skills="none", autonomy=autonomy, max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False,
+            branch_prefix=branch_prefix or [],
+        ))
+        if rc != 0:
+            fail(f"bootstrap failed for autonomy fixture {name}")
+        return proj
+
+    def engine_of(proj: Path) -> Path:
+        return proj / "scripts" / "harness" / "harness.py"
+
+    def decision(proj: Path, command: str, cwd: Path | None = None) -> str:
+        payload = json.dumps({
+            "hookEventName": "PreToolUse", "cwd": str(cwd or proj),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+        })
+        r = run_harness_sub(engine_of(proj), ["guard", "--host", "antigravity"], stdin_text=payload)
+        return str(json.loads(r.stdout)["decision"])
+
+    def settings_of(proj: Path) -> dict[str, Any]:
+        return json.loads((proj / ".claude" / "settings.json").read_text(encoding="utf-8"))
+
+    def allow_of(proj: Path) -> list[str]:
+        return list(settings_of(proj)["permissions"].get("allow", []))
+
+    def sync(proj: Path) -> subprocess.CompletedProcess[str]:
+        return run_harness_sub(engine_of(proj), ["sync", "--target", str(proj)])
+
+    def doctor_check(proj: Path, name: str) -> dict[str, str]:
+        out = run_harness_sub(engine_of(proj), ["doctor", "--target", str(proj), "--json"]).stdout
+        return [c for c in json.loads(out)["checks"] if c["check"] == name][0]
+
+    bal = make("perm-balanced", "balanced", ["tarea"])
+    con = make("perm-conservative", "conservative")
+    hil = make("perm-highlocal", "high-local")
+
+    # Settings render per preset
+    if "allow" in settings_of(con)["permissions"]:
+        fail("conservative preset must not generate an allow list")
+    bal_allow, hil_allow = allow_of(bal), allow_of(hil)
+    for rule in ("Edit(/**)", "Bash(git commit *)", "Bash(git push origin feat/*)", "Bash(git push -u origin feat/*)"):
+        if rule not in bal_allow:
+            fail(f"balanced preset is missing allow rule {rule}")
+    if any("gh pr create" in r for r in bal_allow) or "Bash(gh pr create *)" not in hil_allow:
+        fail("gh pr create must be allowed only by high-local")
+    for proj in (bal, con, hil):
+        perms = settings_of(proj)["permissions"]
+        for rule in ("Edit(/.harness/autonomy.json)", "Bash(gh pr merge *)", "Bash(git push origin main)", "Bash(git push -u origin master)"):
+            if rule not in perms["ask"]:
+                fail(f"{proj.name} is missing ask rule {rule}")
+        if any(r.startswith("Write(") for k in ("allow", "ask", "deny") for r in perms.get(k, [])):
+            fail("Write(...) rules never match and must not be generated")
+        for forbidden in ("Bash(*)", "Bash(git push *)", "Bash(gh pr merge *)"):
+            if forbidden in perms.get("allow", []):
+                fail(f"forbidden allow rule generated: {forbidden}")
+    files, _, _ = render_adapter_files(bal, adapters=["claude"], target_os="windows")
+    win_settings = files[".claude/settings.json"]
+    if '"shell": "bash"' not in win_settings or "$CLAUDE_PROJECT_DIR" not in win_settings or "harness.cmd" in win_settings:
+        fail("Claude hooks must use the bash form with shell: bash even when rendered for Windows")
+    print("PASS: Claude settings render per preset (allow/ask/deny lists, bash-form hooks on every OS)")
+
+    # Push policy
+    run_capture(["git", "-C", str(bal), "config", "user.name", "Test Runner"])
+    run_capture(["git", "-C", str(bal), "config", "user.email", "test@example.com"])
+    run_capture(["git", "-C", str(bal), "add", "-A"])
+    run_capture(["git", "-C", str(bal), "commit", "-m", "chore: initial harness"])
+    for cmd, want in (
+        ("git push origin feat/T-001", "allow"),
+        ("git push -u origin feat/T-001", "allow"),
+        ("git -C . push origin fix/a", "allow"),
+        ("git push origin main", "ask"),
+        ("git push origin feat/x:main", "ask"),
+        ("git push origin feat/a main", "ask"),
+        ("git push --tags", "ask"),
+        ("git push origin feat/x --force", "deny"),
+        ("git push origin +feat/x", "ask"),
+        ("git push origin feat/a && git push origin main", "ask"),
+    ):
+        got = decision(bal, cmd)
+        if got != want:
+            fail(f"balanced push policy: {cmd!r} expected {want}, got {got}")
+    run_capture(["git", "-C", str(bal), "checkout", "-q", "-b", "feat/T-9"])
+    if decision(bal, "git push") != "allow" or decision(bal, "git push -u origin") != "allow":
+        fail("bare git push on a task branch should be allowed")
+    run_capture(["git", "-C", str(bal), "checkout", "-q", "main"])
+    if decision(bal, "git push") != "ask":
+        fail("bare git push on main should ask")
+    if decision(con, "git push origin feat/T-001") != "ask":
+        fail("conservative push_task_branches=ask must ask on task branch pushes")
+    print("PASS: push policy allows only task-branch pushes when push_task_branches=allow")
+
+    # doctor: fresh balanced passes
+    if doctor_check(bal, "claude_permissions")["status"] != "PASS":
+        fail(f"doctor claude_permissions should pass on a fresh balanced project: {doctor_check(bal, 'claude_permissions')}")
+
+    # --branch-prefix
+    pol = json.loads((bal / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+    if pol["task_branch_prefixes"] != ["feat/", "fix/", "chore/", "docs/", "tarea/"] or pol["push_task_branches"] != "allow":
+        fail(f"unexpected task branch policy: {pol['task_branch_prefixes']} {pol['push_task_branches']}")
+    if "Bash(git push origin tarea/*)" not in allow_of(bal) or decision(bal, "git push origin tarea/T-1") != "allow":
+        fail("--branch-prefix tarea was not honored by settings and guard")
+    print("PASS: --branch-prefix extends the task branch prefixes in policy, settings and guard")
+
+    # Stack detection
+    for proj in (bal, hil):
+        (proj / "package.json").write_text(json.dumps({"scripts": {"lint": "x", "test": "y"}}), encoding="utf-8")
+        (proj / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n", encoding="utf-8")
+        if sync(proj).returncode != 0:
+            fail("sync failed with a Node stack")
+    bal_allow, hil_allow = allow_of(bal), allow_of(hil)
+    if "Bash(pnpm run lint *)" not in bal_allow or "Bash(pnpm test)" not in bal_allow or "Bash(pnpm run *)" in bal_allow:
+        fail("balanced preset should allow the project's pnpm scripts but not every script")
+    if "Bash(pnpm run *)" not in hil_allow:
+        fail("high-local preset should allow any pnpm script")
+    print("PASS: stack detection adds package-manager rules per preset")
+
+    # Extension file
+    extra_p = bal / ".harness" / "claude-settings.extra.json"
+    extra_p.write_text(json.dumps({
+        "permissions": {"allow": ["Bash(make lint)", "Edit(/**)"]},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo extra"}]}]},
+        "model": "x",
+    }), encoding="utf-8")
+    if sync(bal).returncode != 0:
+        fail("sync failed with an extension file")
+    first = (bal / ".claude" / "settings.json").read_text(encoding="utf-8")
+    if sync(bal).returncode != 0 or (bal / ".claude" / "settings.json").read_text(encoding="utf-8") != first:
+        fail("sync with an extension file is not idempotent")
+    merged = json.loads(first)
+    allow_now = merged["permissions"]["allow"]
+    if "Bash(make lint)" not in allow_now or allow_now.count("Edit(/**)") != 1 or len(allow_now) != len(set(allow_now)):
+        fail("extension allow rules were not merged without duplicates")
+    pre = merged["hooks"]["PreToolUse"]
+    if len(pre) != 2 or "guard-pretool.sh" not in pre[0]["hooks"][0]["command"] or pre[1]["hooks"][0]["command"] != "echo extra":
+        fail("extension hook was not appended after the generated guard hook")
+    if merged.get("model") != "x" or "Bash(gh pr merge *)" not in merged["permissions"]["ask"]:
+        fail("extension scalar or generated ask rules were lost")
+    if doctor_check(bal, "adapter_drift")["status"] != "PASS":
+        fail("doctor reports drift for a merged extension file")
+    extra_p.write_text("{not json", encoding="utf-8")
+    if sync(bal).returncode == 0:
+        fail("sync must fail on an invalid extension file")
+    extra_p.write_text(json.dumps({"permissions": {"allow": ["Bash(git push *)"]}}), encoding="utf-8")
+    if sync(bal).returncode != 0 or doctor_check(bal, "claude_permissions")["status"] != "WARN":
+        fail("doctor should warn about an over-broad rule added through the extension file")
+    extra_p.unlink()
+    sync(bal)
+    print("PASS: .harness/claude-settings.extra.json merges deterministically; doctor warns on over-broad rules")
+
+    # Upgrade keeps existing projects opt-in
+    legacy = make("perm-legacy", "balanced")
+    pol_p = legacy / ".harness" / "autonomy.json"
+    legacy_pol = json.loads(pol_p.read_text(encoding="utf-8"))
+    for key in ("permission_preset", "push_task_branches", "task_branch_prefixes"):
+        legacy_pol.pop(key)
+    pol_p.write_text(json.dumps(legacy_pol, indent=2) + "\n", encoding="utf-8")
+    if cmd_upgrade(argparse.Namespace(target=str(legacy), dry_run=False, update_skills=False, skip_smoke=True)) != 0:
+        fail("upgrade failed on a project without permission_preset")
+    if "allow" in settings_of(legacy)["permissions"] or "permission_preset" in json.loads(pol_p.read_text(encoding="utf-8")):
+        fail("upgrade must not enable permission presets or modify autonomy.json for existing projects")
+    print("PASS: upgraded projects without permission_preset get no allow rules")
 
 
 def cmd_smoke_test(args: argparse.Namespace) -> int:
@@ -3230,6 +3833,9 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                         raise AssertionError(f"Stop hook did not block stale PROGRESS.md: {r.stdout}")
                     print("PASS: Stop hook detects stale PROGRESS.md in block mode")
 
+            print("=== Self-test: autonomy presets, push policy and Claude permissions ===")
+            run_autonomy_selftests(tmp_base)
+
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
             mig_proj = tmp_base / "migrate-6"
@@ -3305,6 +3911,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot.add_argument("--skills", default="none",
                         help="Optional skills to add: comma list of frontend-ui,backend-db,ai-integrations,e2e-verify,design-system, or all/none")
     p_boot.add_argument("--autonomy", default="balanced")
+    p_boot.add_argument("--branch-prefix", dest="branch_prefix", action="append", default=[],
+                        help="Extra task branch prefix (repeatable or comma-separated, e.g. tarea/); added to feat/, fix/, chore/, docs/")
     p_boot.add_argument("--max-cycles", dest="max_cycles", type=int, default=3)
     p_boot.add_argument("--ponytail", default="true")
     p_boot.add_argument("--adapters", default="antigravity,claude,codex", help="Comma list or 'all' (antigravity,claude,codex,cursor,gemini)")
