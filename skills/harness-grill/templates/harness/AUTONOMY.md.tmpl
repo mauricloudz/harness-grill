@@ -32,6 +32,8 @@ Agents must pause and get explicit human confirmation (per **Asking the Human** 
 
 ## 4. Stop Hook Policy (`check-stop.sh`)
 - On session end, checks whether tracked source files changed without updating `.harness/PROGRESS.md` and prompts/warns according to `.harness/autonomy.json`.
+{{STOP_VERIFY_LINE}}
+{{PROTECTED_PATHS_LINE}}
 
 ## 5. Claude Code Permissions
 - `permission_preset` in `.harness/autonomy.json` (`{{AUTONOMY_PROFILE}}` at bootstrap) generates the `allow`/`ask`/`deny` rules in `.claude/settings.json` on every `sync-adapters.sh`.

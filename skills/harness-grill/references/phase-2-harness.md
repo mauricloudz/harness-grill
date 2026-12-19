@@ -23,5 +23,7 @@ Read [references/topologies.md](./topologies.md) and [references/review-protocol
    - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`) concise messages, and **zero AI co-authorship trailers** *(Recommended — place first)* vs custom policy.
 5. **QA verification pyramid:**
    - Confirm exact `--fast` checks (typecheck, lint, unit tests, migration/schema checks) and `--full` checks (production build, integration/Playwright E2E).
+   - Ask how to run the app for real, and write the answers into the `verify` skill (`## Run it`: install, start, load test data; it must work from a fresh clone, headless, with test data only; plus known slow or flaky parts). Tests and typecheck can pass while the app does not start.
+   - Ask, as one question, what the worst thing a bug could cause in this project is (for example "someone sees another user's data"). It becomes the failure definition in `REVIEW.md` (`--review-failure`); the reviewer treats it as always `P0` or `P1`.
 6. **Base autonomy profile:**
    - Preview the 3 presets in [references/autonomy-profiles.md](./autonomy-profiles.md) (`balanced` *(Recommended — place first)*, `conservative`, `high-local`) so the user picks a starting point for Phase 3's formal permission sign-off.

@@ -31,6 +31,28 @@ Pass the model in use so a change is detected: `bash scripts/harness/doctor.sh -
 
 On Windows use `scripts\harness\harness.cmd eval ...`, `mark-reviewed ...`, and `doctor ...`.
 
+## What to Remove and How to Keep a Rule
+
+Remove first:
+
+- Folder tours and file maps the model finds with a search in seconds.
+- "Think hard" and similar nudges; newer models decide how long to think.
+- Shouted rules (`IMPORTANT`, `MUST`, `NEVER`, `ALWAYS`). Newer models apply them too widely. `doctor` check `instruction_style` warns about them.
+- Step-by-step instructions that belong in a skill, loaded only when needed.
+- Old one-off fixes for a problem the current model no longer has.
+- Anything a linter, formatter or hook can check.
+
+For each rule you keep, write the reason in the same sentence ("Do not edit applied migrations: production already ran them"). A rule with its reason is applied where it matters and not elsewhere.
+
+Then classify every hard rule:
+
+| Kind | Use when | Where it lives |
+| :--- | :--- | :--- |
+| Deny rule | The action must never happen | `permissions.deny`, `deny_command_patterns`, `deny_file_patterns` |
+| Hook | It must be checked at a moment in the session | guard (`PreToolUse`) or Stop hook (`stop_hook_verify`) |
+| CI check | It must hold for every change that reaches the default branch | `verify.sh --full` in the GitHub workflow (`--ci github`) |
+| Judgment | It depends on context | One plain sentence in `AGENTS.md` or a skill |
+
 ## What the Eval Measures
 
 `eval score` compares, per arm: deterministic verification result, size of the change, number of commits, and (when verdict files are given) the Senior Review verdict, cycles, and `P0`/`P1`/`P2` counts. It does not run the agent and cannot judge quality the checks do not capture, so read both diffs before removing anything.

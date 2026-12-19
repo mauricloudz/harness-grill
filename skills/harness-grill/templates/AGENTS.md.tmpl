@@ -11,7 +11,7 @@ Read in order: `git status` and current branch → `.harness/PROGRESS.md` → th
 ## Invariants
 
 - **One task at a time** on its own branch (`feat/T-XXX`), inside its `scope_paths`. Scope changes go through `.harness/TASKS.json` first.
-- **Verify deterministically:** `bash scripts/harness/verify.sh --fast` after edits, `--full` before review or merge.
+- **Verify deterministically:** `bash scripts/harness/verify.sh --fast` after edits, `--full` before review or merge. Run the app and show evidence (`verify` skill) before review; reviewer rules live in `REVIEW.md`.
 - **Independent review before merge:** every task needs an `APPROVE` verdict from `senior-reviewer` (fresh context, read-only), validated by `scripts/harness/validate-verdict.sh`. `P0`/`P1` block, `P2` goes to `.harness/TECH_DEBT.md`, and after {{MAX_REVIEW_CYCLES}} cycles the human decides.
 - **Keep it small (`Ponytail` = `{{PONYTAIL_ENABLED}}`):** reuse what exists before adding abstractions or packages; never trade away validation, security, error handling, or accessibility.
 - **Commits:** Conventional Commits in the author's voice, never with AI co-authorship trailers.

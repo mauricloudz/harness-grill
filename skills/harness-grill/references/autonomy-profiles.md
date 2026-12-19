@@ -31,6 +31,9 @@ The guard (push policy, deny/ask patterns, stop hook) applies to every adapter. 
 | :--- | :--- | :--- |
 | `permission_preset` | `none` \| `conservative` \| `balanced` \| `high-local` | Which Claude Code allow list `sync` generates. Default when absent: `none`. |
 | `push_task_branches` | `ask` \| `allow` | With `allow`, the guard approves `git push [-u] origin <branch>` (or a bare `git push`) when every target starts with a task prefix. Force-ish flags, tags, deletes, `+refspec`, compound commands and `src:dst` refspecs with a non-task side fall back to ask. |
+| `stop_hook_verify` | `off` \| `cloud` \| `always` | Claude Code only: the Stop hook runs `verify --fast` when files changed and blocks while it fails (three tries, then it allows with a warning). `cloud` runs only when `CLAUDE_CODE_REMOTE=true`. Default when absent: `off`; `bootstrap --stop-verify` writes `cloud` unless told otherwise. Other hosts are unaffected (their hook timeouts are about 15 s). |
+| `stop_hook_verify_timeout_seconds` | number | Timeout for that run, default `480`. A timeout counts as a failure. |
+| `protected_paths` | list of globs | Gitignore-style globs (`**`, `*`, `?`) relative to the repo root for files that decide what passes, e.g. `tests/acceptance/**`. Write tools and shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`) on a match need human approval; Claude gets an `Edit(/<glob>)` ask rule. `bootstrap --protect` sets them. `REVIEW.md` and `.github/CODEOWNERS` are always protected. |
 | `task_branch_prefixes` | list | Default `["feat/", "fix/", "chore/", "docs/"]`; `bootstrap --branch-prefix tarea` (repeatable or comma-separated) appends `tarea/`. |
 
 `balanced` and `high-local` write `push_task_branches: allow`; `conservative` writes `ask`.
@@ -68,5 +71,5 @@ Regardless of preset, agents pause and ask the human (one question at a time, pe
 1. Applying remote schema or security/RLS migrations.
 2. Adding new paid services, external APIs, or unapproved runtime dependencies.
 3. Pushing `main` or other non-task branches (or any push under `push_task_branches: ask`), merging pull requests, deploying to production, or altering `.harness/SPEC.md` or `.harness/AUTONOMY.md`.
-4. Editing the harness guardrails (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`), by edit tools or by shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`, interpreter one-liners).
+4. Editing the harness guardrails (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`, and every `protected_paths` glob), by edit tools or by shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`, interpreter one-liners).
 5. Proceeding after hitting `max_review_cycles` (default: `3`) with unresolved `P0` or `P1` findings.

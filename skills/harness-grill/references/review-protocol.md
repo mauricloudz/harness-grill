@@ -6,12 +6,21 @@
 2. If UI or critical E2E flows changed (in 4-role or 6-role topologies), `qa-browser` verifies them.
 3. The main agent (or `orchestrator` in legacy topologies) invokes **`senior-reviewer`** in a **fresh conversation/subagent context** with:
    - Only `git diff main...HEAD`, the active task from `.harness/TASKS.json`, and the relevant section of `.harness/SPEC.md`.
+   - `REVIEW.md` as it exists on the default branch (`git show main:REVIEW.md`; the working copy when it is not on `main` yet), so a branch cannot change its own review rules.
+   - A `Review context` block written by the implementer: decisions the owner made during the task, what was verified by running the app (with the output or screenshot), and anything the diff does not show.
+   - On a re-review, the previous verdict and the instruction to focus on what changed since the last cycle.
    - Strictly **read-only** tool access.
 4. `senior-reviewer` outputs a structured verdict conforming to `.harness/contracts/review-verdict.schema.json`.
 5. Merge decision:
-   - `APPROVE` (zero `P0` and zero `P1` findings): record any `P2` items in `.harness/TECH_DEBT.md`, merge to `main`, mark task `done` in `.harness/TASKS.json`, update `.harness/PROGRESS.md`.
+   - `APPROVE` (zero `P0` and zero `P1` findings): run `bash scripts/harness/validate-verdict.sh --append-debt` so the `P2` items are logged once under `## From reviews` in `.harness/TECH_DEBT.md` (one line each: `- [T-XXX] file:line — issue (fix: recommendation)`), merge to `main`, mark task `done` in `.harness/TASKS.json`, update `.harness/PROGRESS.md`.
    - `CHANGES_REQUESTED` (any `P0` or `P1` finding): return actionable findings to the specialist builder.
    - `BLOCKED` or **cycle count > `max_cycles` (default 3)**: stop immediately and escalate to the human with root cause and diff summary.
+
+---
+
+## `REVIEW.md`: Project-Owned Reviewer Rules
+
+`REVIEW.md` is a short file at the repository root (about 150 words), created at bootstrap and never overwritten afterwards. It says what failure means in this project (`--review-failure`, always `P0` or `P1`), asks for a file and line as evidence for every behavior claim, asks the reviewer to flag a bug that is part of a pattern so every case gets fixed, skips lockfiles, generated code and anything `verify.sh` or CI already checks, and caps style and naming findings (`P2`) at five. `validate-verdict` prints a warning (not a failure) for more than five `P2` findings. The file is protected like the other guardrails: editing it needs human approval.
 
 ---
 

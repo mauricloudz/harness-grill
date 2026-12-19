@@ -17,9 +17,12 @@ Use this skill whenever a task branch passes `scripts/harness/verify.sh --full` 
    - The `T-XXX` JSON object from `.harness/TASKS.json`.
    - Relevant invariant sections from `.harness/SPEC.md`.
    - The full diff (`git diff main...HEAD`) and list of changed files.
+   - `REVIEW.md` as it exists on the default branch (`git show main:REVIEW.md`; use the working copy when it is not on `main` yet), so a branch cannot change its own review rules.
+   - A `Review context` block you write: decisions the owner made during the task, what you verified by running the app (with the evidence), and anything the diff does not show.
+   - On a re-review: the previous verdict, and ask the reviewer to focus on changes since the previous cycle.
 4. Validate the reviewer output deterministically via `bash scripts/harness/validate-verdict.sh` (accepts raw JSON or a fenced ` ```json ` block on stdin) against `.harness/contracts/review-verdict.schema.json`:
    - Exit `1` = invalid schema or broken invariant (e.g., `APPROVE` with `P0`/`P1` or a `"fail"` check) → reject verdict and re-request clean structured output.
    - Exit `3` = `BLOCKED` or `cycle >= {{MAX_REVIEW_CYCLES}}` → halt and escalate immediately to the human (per **Asking the Human** in `AGENTS.md`).
 5. Apply a valid exit `0` verdict:
-   - `APPROVE`: log all `P2` findings into `.harness/TECH_DEBT.md` and proceed to merge.
+   - `APPROVE`: proceed to merge. Run the validator with `--append-debt` (`bash scripts/harness/validate-verdict.sh --append-debt`) and it logs the `P2` findings into `.harness/TECH_DEBT.md` once, without copying them by hand. More than five `P2` findings print a warning: ask the reviewer to keep the five that matter.
    - `CHANGES_REQUESTED`: send `P0`/`P1` items back to the builder; increment cycle counter.

@@ -39,7 +39,7 @@ CURSOR_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh -->"
 GEMINI_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh -->"
 CORE_PROJECT_SKILLS = ("task-execution", "senior-review", "session-handoff", "skillify")
 # Knowledge skills hold project-owned content: rendered once at bootstrap, never refreshed by upgrade.
-KNOWLEDGE_PROJECT_SKILLS = ("project-knowledge", "glossary")
+KNOWLEDGE_PROJECT_SKILLS = ("project-knowledge", "glossary", "verify")
 DOMAIN_PROJECT_SKILLS = ("frontend-ui", "backend-db", "ai-integrations", "e2e-verify")
 OPTIONAL_KNOWLEDGE_SKILLS = ("design-system",)
 SELECTABLE_PROJECT_SKILLS = DOMAIN_PROJECT_SKILLS + OPTIONAL_KNOWLEDGE_SKILLS
@@ -50,12 +50,22 @@ SKILL_MIRROR_MARKER = "<!-- generated-by: scripts/harness/sync-adapters.sh (mirr
 PERMISSION_PRESETS = ("none", "conservative", "balanced", "high-local")
 DEFAULT_TASK_BRANCH_PREFIXES = ("feat/", "fix/", "chore/", "docs/")
 CLAUDE_EXTRA_SETTINGS_REL = ".harness/claude-settings.extra.json"
+STOP_VERIFY_MODES = ("off", "cloud", "always")
+STOP_VERIFY_TRIES_REL = ".harness/.cache/stop-verify.tries"
+STOP_VERIFY_MAX_TRIES = 3
+DEFAULT_REVIEW_FAILURE = (
+    'TODO: describe the worst thing a bug can cause here (for example "someone sees another user\'s data")'
+)
+DEBT_HEADING = "## From reviews"
 
 DEFAULT_POLICY: dict[str, Any] = {
     "profile": "balanced",
     "max_review_cycles": 3,
     "protect_committed_migrations": True,
     "stop_hook_mode": "warn",
+    "stop_hook_verify": "off",
+    "stop_hook_verify_timeout_seconds": 480,
+    "protected_paths": [],
     "permission_preset": "none",
     "push_task_branches": "ask",
     "task_branch_prefixes": list(DEFAULT_TASK_BRANCH_PREFIXES),
@@ -452,8 +462,11 @@ def build_claude_permissions(root: Path, policy: dict[str, Any]) -> dict[str, An
         "Edit(/.claude/settings.json)",
         "Edit(/.claude/settings.local.json)",
         "Edit(/scripts/harness/**)",
+        "Edit(/REVIEW.md)",
+        "Edit(/.github/CODEOWNERS)",
         "Bash(gh pr merge *)",
     ]
+    ask += [f"Edit(/{g.replace(chr(92), '/').lstrip('/')})" for g in protected_path_globs(policy)]
     for branch in ("main", "master"):
         ask += [f"Bash(git push origin {branch})", f"Bash(git push origin {branch} *)", f"Bash(git push -u origin {branch})"]
     # Ask rules outrank allow rules, so the task-branch allow rules below can never auto-approve a
@@ -1061,7 +1074,73 @@ PROTECTED_CONTROL_FILES = (
     ".claude/settings.json",
     ".claude/settings.local.json",
     CLAUDE_EXTRA_SETTINGS_REL,
+    "review.md",
+    ".github/codeowners",
 )
+
+PROTECTED_PATH_REASON = (
+    "This path is protected in .harness/autonomy.json (protected_paths): "
+    "changing what decides a pass needs Human-in-the-Loop approval."
+)
+
+
+def glob_to_regex(glob: str) -> re.Pattern[str]:
+    """Translate a gitignore-style glob (`**`, `*`, `?`) into a regex over POSIX paths relative to the repo root.
+
+    A pattern with a slash in it is anchored at the root; one without matches at any depth. Like gitignore,
+    a match on a directory covers everything below it. (`fnmatch` cannot be used: its `*` crosses `/`.)
+    """
+    g = glob.replace("\\", "/").strip()
+    anchored = g.startswith("/")
+    g = g.strip("/")
+    anchored = anchored or "/" in g
+    out: list[str] = []
+    i = 0
+    while i < len(g):
+        c = g[i]
+        if g.startswith("**", i):
+            if g[i + 2:i + 3] == "/":
+                out.append("(?:.*/)?")
+                i += 3
+            else:
+                out.append(".*")
+                i += 2
+            continue
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("^" + ("" if anchored else "(?:.*/)?") + "".join(out) + "(?:/.*)?$", re.IGNORECASE)
+
+
+def protected_path_globs(policy: dict[str, Any]) -> list[str]:
+    raw = policy.get("protected_paths")
+    return [g.strip() for g in raw if isinstance(g, str) and g.strip()] if isinstance(raw, list) else []
+
+
+def repo_relative_posix(fp: str, repo_root: Path) -> str:
+    norm = fp.replace("\\", "/").strip().strip("'\"")
+    if not norm:
+        return ""
+    try:
+        candidate = Path(norm)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        return candidate.resolve().relative_to(repo_root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return norm[2:] if norm.startswith("./") else norm
+
+
+def path_matches_globs(fp: str, repo_root: Path, globs: list[str], as_dir: bool = False) -> bool:
+    rel = repo_relative_posix(fp, repo_root)
+    if not rel or not globs:
+        return False
+    if as_dir:
+        rel += "/"
+    return any(glob_to_regex(g).match(rel) for g in globs)
 
 
 def is_protected_control_path(fp: str, repo_root: Path) -> bool:
@@ -1179,14 +1258,13 @@ def is_guardrail_path(token: str, repo_root: Path) -> bool:
     return is_protected_control_path(tok, repo_root)
 
 
-def shell_writes_guardrails(command: str, repo_root: Path) -> bool:
-    """Detect shell commands that change harness guardrail files or scripts/harness/**."""
-    # (i) redirections into a protected path
-    for m in _REDIRECT_RE.finditer(strip_quoted_heredoc_bodies(command)):
-        if is_guardrail_path(m.group(1), repo_root):
-            return True
-    # (ii) write-capable commands naming a protected path
-    for segment in re.split(r"[;&|\n]+", strip_quoted_heredoc_bodies(command)):
+def shell_write_targets(command: str) -> list[str]:
+    """Tokens a shell command writes to: redirection targets and the arguments of write-capable commands."""
+    targets: list[str] = []
+    stripped = strip_quoted_heredoc_bodies(command)
+    for m in _REDIRECT_RE.finditer(stripped):
+        targets.append(m.group(1))
+    for segment in re.split(r"[;&|\n]+", stripped):
         try:
             words = shlex.split(segment)
         except ValueError:
@@ -1202,12 +1280,36 @@ def shell_writes_guardrails(command: str, repo_root: Path) -> bool:
             writes = any(w == "--in-place" or w.startswith("--in-place=") or (w.startswith("-") and not w.startswith("--") and "i" in w) for w in words[1:])
         elif head == "perl":
             writes = any(w.startswith("-") and not w.startswith("--") and "i" in w for w in words[1:])
-        if writes and any(is_guardrail_path(w, repo_root) for w in words[1:]):
-            return True
+        if writes:
+            targets.extend(words[1:])
+    return targets
+
+
+def shell_writes_guardrails(command: str, repo_root: Path) -> bool:
+    """Detect shell commands that change harness guardrail files or scripts/harness/**."""
+    # (i) redirections into a protected path, (ii) write-capable commands naming a protected path
+    if any(is_guardrail_path(t, repo_root) for t in shell_write_targets(command)):
+        return True
     # (iii) interpreter one-liners / heredocs naming a protected control file
     if _INTERPRETER_RE.search(command) and (re.search(r"\s-[A-Za-z]*[ce](\s|$)", command) or "<<" in command):
         text = command.replace("\\", "/").lower()
         if any(f in text for f in PROTECTED_CONTROL_FILES):
+            return True
+    return False
+
+
+def shell_writes_protected_paths(command: str, repo_root: Path, globs: list[str]) -> bool:
+    """Best effort: a write-capable shell command whose literal path token matches a `protected_paths` glob."""
+    if not globs:
+        return False
+    for token in shell_write_targets(command):
+        tok = token.strip().strip("'\"")
+        if "=" in tok and not tok.startswith(("=", "-")):
+            tok = tok.rsplit("=", 1)[1].strip("'\"")
+        if not tok or tok.startswith(("&", "-")):
+            continue
+        # `rm -r dir` or `mv dir x` name the directory itself: test it as a directory too
+        if path_matches_globs(tok, repo_root, globs) or path_matches_globs(tok, repo_root, globs, as_dir=True):
             return True
     return False
 
@@ -1324,6 +1426,8 @@ def cmd_guard(args: argparse.Namespace) -> int:
         for fp in file_paths:
             if is_protected_control_path(fp, repo_root):
                 return emit("ask", "Editing the harness guardrails requires Human-in-the-Loop approval.")
+            if path_matches_globs(fp, repo_root, protected_path_globs(policy)):
+                return emit("ask", PROTECTED_PATH_REASON)
     if policy.get("protect_committed_migrations", True) and tool_name.lower() in write_tools:
         for fp in file_paths:
             norm = fp.replace("\\", "/")
@@ -1365,6 +1469,8 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
         if shell_writes_guardrails(command, repo_root):
             return emit("ask", "Editing the harness guardrails requires Human-in-the-Loop approval.")
+        if shell_writes_protected_paths(command, repo_root, protected_path_globs(policy)):
+            return emit("ask", PROTECTED_PATH_REASON)
 
         if re.search(r"(^|[;&|\s])git\s+commit(\s|$)", norm_command):
             git_policy = policy.get("git_policy") or {}
@@ -1429,6 +1535,36 @@ def cmd_guard(args: argparse.Namespace) -> int:
 # Subcommand: stop (Multi-protocol Stop hook)
 # ---------------------------------------------------------------------------
 
+def ensure_cache_ignored(root: Path) -> None:
+    """Keep .harness/.cache/ (stop-hook counters) out of git by listing it in .harness/.gitignore."""
+    ignore = root / ".harness" / ".gitignore"
+    current = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
+    if ".cache/" in (ln.strip() for ln in current.splitlines()):
+        return
+    ignore.parent.mkdir(parents=True, exist_ok=True)
+    ignore.write_text(current + ("" if not current or current.endswith("\n") else "\n") + ".cache/\n", encoding="utf-8", newline="\n")
+
+
+def run_stop_verify(root: Path, policy: dict[str, Any]) -> tuple[bool, str]:
+    """Run `verify --fast` as a subprocess of this engine; returns (passed, combined output). A timeout fails."""
+    try:
+        timeout = float(policy.get("stop_hook_verify_timeout_seconds") or 480)
+    except (TypeError, ValueError):
+        timeout = 480.0
+    cmd = [sys.executable, str(Path(__file__).resolve()), "verify", "--fast", "--target", str(root)]
+    try:
+        res = subprocess.run(
+            cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
+        )
+        return res.returncode == 0, res.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+        return False, (partial or "") + f"\nTimed out after {int(timeout)} seconds.\n"
+    except OSError as exc:
+        return False, f"Could not run verify: {exc}\n"
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     raw = sys.stdin.read().strip()
     try:
@@ -1462,8 +1598,9 @@ def cmd_stop(args: argparse.Namespace) -> int:
         sys.stderr.write(f"[harness-grill] {reason}\n")
         return 2
 
-    if payload.get("continuationActive") is True or payload.get("stop_hook_active") is True:
-        return allow_stop()
+    # The host sets this flag once a Stop hook already sent the agent back. The PROGRESS.md reminder
+    # honours it (remind once); the verify gate does not, because its own tries counter bounds the loop.
+    already_continued = payload.get("continuationActive") is True or payload.get("stop_hook_active") is True
     term_reason = str(payload.get("terminationReason", ""))
     if term_reason and term_reason not in ("NO_TOOL_CALL", ""):
         return allow_stop()
@@ -1471,7 +1608,12 @@ def cmd_stop(args: argparse.Namespace) -> int:
     repo_root = resolve_repo_root(payload.get("cwd") if isinstance(payload.get("cwd"), str) else None)
     policy = load_policy(repo_root)
     mode = str(policy.get("stop_hook_mode", "warn")).lower()
-    if mode == "off":
+    # Running the checks is Claude-only (other hosts time hooks out after ~15 s) and independent of stop_hook_mode.
+    verify_mode = str(policy.get("stop_hook_verify", "off")).lower()
+    verify_active = host == "claude" and (
+        verify_mode == "always" or (verify_mode == "cloud" and os.environ.get("CLAUDE_CODE_REMOTE") == "true")
+    )
+    if not verify_active and (mode == "off" or already_continued):
         return allow_stop()
 
     res = run_capture(["git", "-C", str(repo_root), "status", "--porcelain"])
@@ -1488,6 +1630,35 @@ def cmd_stop(args: argparse.Namespace) -> int:
         changed_files.append(path_part.replace("\\", "/"))
 
     if not changed_files:
+        return allow_stop()
+
+    if verify_active:
+        tries_path = repo_root / STOP_VERIFY_TRIES_REL
+        passed, output = run_stop_verify(repo_root, policy)
+        if passed:
+            tries_path.unlink(missing_ok=True)
+        else:
+            try:
+                tries = int(tries_path.read_text(encoding="utf-8").strip()) + 1
+            except (OSError, ValueError):
+                tries = 1
+            if tries > STOP_VERIFY_MAX_TRIES:
+                tries_path.unlink(missing_ok=True)
+                print(json.dumps({"systemMessage": (
+                    f"Harness Grill: scripts/harness/verify.sh --fast still fails after {STOP_VERIFY_MAX_TRIES} "
+                    "attempts, so this stop was allowed. The checks are not green: review the failures before merging."
+                )}))
+                return 0
+            tries_path.parent.mkdir(parents=True, exist_ok=True)
+            ensure_cache_ignored(repo_root)
+            tries_path.write_text(str(tries), encoding="utf-8")
+            tail = "\n".join(output.rstrip().splitlines()[-60:])[-6000:]
+            return block_stop(
+                f"scripts/harness/verify.sh --fast failed:\n{tail}\n"
+                "If a check is wrong or you cannot reach something you need, do not work around it: say what is blocking you."
+            )
+
+    if mode == "off" or already_continued:
         return allow_stop()
 
     non_harness = [f for f in changed_files if not f.startswith(".harness/")]
@@ -1642,6 +1813,33 @@ def cmd_verify(args: argparse.Namespace) -> int:
 # Subcommand: validate-verdict
 # ---------------------------------------------------------------------------
 
+def append_review_debt(root: Path, task_id: str, findings: list[dict[str, Any]]) -> int:
+    """Append P2 findings to .harness/TECH_DEBT.md under '## From reviews', skipping lines already present."""
+    wanted: list[str] = []
+    for f in findings:
+        if f.get("severity") != "P2":
+            continue
+        where = f["file"].strip() + (f":{f['line']}" if "line" in f else "")
+        line = f"- [{task_id}] {where} — {' '.join(f['issue'].split())} (fix: {' '.join(f['recommendation'].split())})"
+        if line not in wanted:
+            wanted.append(line)
+    debt = root / ".harness" / "TECH_DEBT.md"
+    lines = debt.read_text(encoding="utf-8").splitlines() if debt.is_file() else []
+    new = [ln for ln in wanted if ln not in lines]
+    if not new:
+        return 0
+    if DEBT_HEADING not in [ln.strip() for ln in lines]:
+        lines += ([""] if lines and lines[-1].strip() else []) + [DEBT_HEADING, ""]
+    start = [ln.strip() for ln in lines].index(DEBT_HEADING)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = new
+    debt.parent.mkdir(parents=True, exist_ok=True)
+    debt.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return len(new)
+
+
 def cmd_validate_verdict(args: argparse.Namespace) -> int:
     if args.file and args.file != "-":
         p = Path(args.file)
@@ -1677,7 +1875,7 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
             return 1
         max_cycles = args.max_cycles
     else:
-        root = resolve_repo_root()
+        root = Path(args.target).resolve() if getattr(args, "target", "") else resolve_repo_root()
         tasks_file = root / ".harness" / "TASKS.json"
         if tasks_file.is_file():
             try:
@@ -1789,7 +1987,15 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
         print(f"ESCALATE: {task_id} reached max review cycles ({cycle}/{max_cycles}) with unresolved blockers (P0={p0_count}, P1={p1_count}). Human intervention required.")
         return 3
 
+    if p2_count > 5:
+        sys.stderr.write(
+            f"WARNING: {p2_count} P2 findings; REVIEW.md caps P2 findings at five. Ask the reviewer to keep the five that matter most.\n"
+        )
     print(f"VALID VERDICT: {task_id} cycle {cycle}/{max_cycles} -> {decision} (P0={p0_count}, P1={p1_count}, P2={p2_count})")
+    if getattr(args, "append_debt", False) and decision == "APPROVE":
+        debt_root = Path(args.target).resolve() if getattr(args, "target", "") else resolve_repo_root()
+        added = append_review_debt(debt_root, str(task_id), findings)
+        print(f"Appended {added} new P2 finding(s) to .harness/TECH_DEBT.md")
     return 0
 
 
@@ -1833,6 +2039,42 @@ def measure_always_on_words(root: Path) -> dict[str, int]:
                 pass
     out["skill descriptions"] = desc_words
     return out
+
+
+_SHOUT_RE = re.compile(r"\b(?:IMPORTANT|MUST|NEVER|ALWAYS|CRITICAL|DO NOT)\b")
+_FENCE_RE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.DOTALL | re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+
+
+def count_shouted_words(text: str) -> int:
+    """All-caps emphasis words outside fenced code blocks and inline code."""
+    text = _FENCE_RE.sub("", text)
+    text = _INLINE_CODE_RE.sub("", text)
+    return len(_SHOUT_RE.findall(text))
+
+
+def instruction_style_check(root: Path) -> tuple[str, str, str]:
+    files = [root / "AGENTS.md", root / "CLAUDE.md"]
+    skills_root = root / ".agents" / "skills"
+    if skills_root.is_dir():
+        files += sorted(skills_root.glob("*/SKILL.md"))
+    shouting: list[str] = []
+    for f in files:
+        if not f.is_file():
+            continue
+        try:
+            count = count_shouted_words(f.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if count:
+            shouting.append(f"{f.relative_to(root).as_posix()} ({count})")
+    if shouting:
+        return (
+            "WARN", "instruction_style",
+            f"All-caps emphasis in {', '.join(shouting)}. Newer models apply shouted rules too widely. "
+            "Write the rule as a normal sentence and say why; make a rule that cannot be broken a deny rule, a hook or a CI check.",
+        )
+    return ("PASS", "instruction_style", "No shouted rules in AGENTS.md, CLAUDE.md or project skills")
 
 
 SKILLS_LOCK_REL = ".harness/skills.lock.json"
@@ -2404,6 +2646,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         record("PASS", "instruction_budget", f"{total_words}/{budget} always-loaded words ({breakdown})")
 
+    record(*instruction_style_check(root))
+
     # 8. Third-party skills must still match the content that was vetted and locked
     try:
         lock_problems, lock_ok = check_skills_lock(root)
@@ -2587,6 +2831,55 @@ def push_gate_line(push_task_branches: str, prefixes: list[str]) -> str:
     return "Running `git push` to remote repositories or deploying to staging/production."
 
 
+def parse_protect_arg(raw_groups: list[str] | None) -> list[str]:
+    """Parse --protect: repeatable and/or comma-separated gitignore-style globs, kept in order without duplicates."""
+    globs: list[str] = []
+    for group in raw_groups or []:
+        for raw in str(group).split(","):
+            g = raw.strip().replace("\\", "/")
+            if g.startswith("./"):
+                g = g[2:]
+            if g and g not in globs:
+                globs.append(g)
+    return globs
+
+
+def protected_paths_line(globs: list[str]) -> str:
+    if not globs:
+        return "- Paths that decide what passes (`protected_paths` in `.harness/autonomy.json`): none configured; `REVIEW.md` and `.github/CODEOWNERS` are always protected."
+    listed = ", ".join(f"`{g}`" for g in globs)
+    return (
+        f"- Paths that decide what passes (`protected_paths`): {listed}, plus `REVIEW.md` and `.github/CODEOWNERS`. "
+        "Editing them needs human approval."
+    )
+
+
+def stop_verify_line(mode: str) -> str:
+    return {
+        "off": "- Stop-hook verification (`stop_hook_verify`): `off`; run `scripts/harness/verify.sh --fast` yourself before handoff.",
+        "cloud": "- Stop-hook verification (`stop_hook_verify`): `cloud`; in Claude Code cloud sessions the Stop hook runs `verify.sh --fast` when files changed and blocks while it fails.",
+        "always": "- Stop-hook verification (`stop_hook_verify`): `always`; in Claude Code the Stop hook runs `verify.sh --fast` when files changed and blocks while it fails.",
+    }[mode]
+
+
+def write_codeowners(target_dir: Path, owner: str, protected: list[str]) -> str:
+    """Write .github/CODEOWNERS when missing; otherwise return the lines to add. Returns a status message."""
+    paths = ["/.github/", "/.claude/", "/.harness/autonomy.json", f"/{CLAUDE_EXTRA_SETTINGS_REL}",
+             "/.harness/contracts/", "/scripts/harness/", "/REVIEW.md"]
+    paths += ["/" + g.lstrip("/") for g in protected]
+    lines = [f"{path} {owner}" for path in dedupe(paths)]
+    dst = target_dir / ".github" / "CODEOWNERS"
+    if dst.is_file():
+        return (
+            ".github/CODEOWNERS already exists and was not changed. Add these lines to it:\n    "
+            + "\n    ".join(lines)
+        )
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text("# Files that decide what passes. Generated by Harness Grill.\n" + "\n".join(lines) + "\n",
+                   encoding="utf-8", newline="\n")
+    return "wrote .github/CODEOWNERS"
+
+
 def cmd_bootstrap(args: argparse.Namespace) -> int:
     if args.topology not in TOPOLOGIES:
         sys.stderr.write(f"Error: --topology must be solo, 3, 4, or 6 (got {args.topology!r})\n")
@@ -2613,6 +2906,20 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         sys.stderr.write(f"Error: {exc}\n")
         return 1
     push_task_branches = "ask" if args.autonomy == "conservative" else "allow"
+    stop_verify = str(getattr(args, "stop_verify", "cloud") or "cloud").lower()
+    if stop_verify not in STOP_VERIFY_MODES:
+        sys.stderr.write(f"Error: --stop-verify must be off, cloud, or always (got {stop_verify!r})\n")
+        return 1
+    ci = str(getattr(args, "ci", "none") or "none").lower()
+    if ci not in ("github", "none"):
+        sys.stderr.write(f"Error: --ci must be github or none (got {ci!r})\n")
+        return 1
+    codeowner = str(getattr(args, "codeowner", "") or "").strip()
+    if codeowner and re.search(r"\s", codeowner):
+        sys.stderr.write("Error: --codeowner takes one handle or team (for example @acme/platform)\n")
+        return 1
+    protected = parse_protect_arg(getattr(args, "protect", None))
+    review_failure = " ".join(str(getattr(args, "review_failure", "") or "").split()) or DEFAULT_REVIEW_FAILURE
 
     try:
         adapters = parse_adapters_arg(args.adapters)
@@ -2646,6 +2953,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         "{{DATE}}": today,
         "{{STOP_HOOK_MODE}}": stop_mode,
         "{{ADAPTERS_JSON}}": json.dumps(adapters),
+        "{{STOP_HOOK_VERIFY}}": stop_verify,
+        "{{PROTECTED_PATHS_JSON}}": json.dumps(protected),
+        "{{PROTECTED_PATHS_LINE}}": protected_paths_line(protected),
+        "{{STOP_VERIFY_LINE}}": stop_verify_line(stop_verify),
+        "{{REVIEW_FAILURE}}": review_failure.rstrip("."),
         "{{PERMISSION_PRESET}}": args.autonomy,
         "{{PUSH_TASK_BRANCHES}}": push_task_branches,
         "{{TASK_BRANCH_PREFIXES_JSON}}": json.dumps(branch_prefixes),
@@ -2673,6 +2985,25 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     render_template("harness/TECH_DEBT.md.tmpl", ".harness/TECH_DEBT.md")
     render_template("harness/AUTONOMY.md.tmpl", ".harness/AUTONOMY.md")
     render_template("harness/autonomy.json.tmpl", ".harness/autonomy.json")
+
+    ensure_cache_ignored(target_dir)
+    # REVIEW.md is owned by the project once it exists: never overwritten, not even with --force
+    if not (target_dir / "REVIEW.md").is_file():
+        render_template("REVIEW.md.tmpl", "REVIEW.md")
+    else:
+        print(f"Keeping existing file: {target_dir / 'REVIEW.md'}")
+
+    ci_note = ""
+    if ci == "github":
+        wf = target_dir / ".github" / "workflows" / "harness-verify.yml"
+        if wf.is_file():
+            ci_note = ".github/workflows/harness-verify.yml already exists and was not changed"
+        else:
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            wf.write_text((templates_dir / "github" / "harness-verify.yml.tmpl").read_text(encoding="utf-8"),
+                          encoding="utf-8", newline="\n")
+            ci_note = "wrote .github/workflows/harness-verify.yml"
+    owner_note = write_codeowners(target_dir, codeowner, protected) if codeowner else ""
 
     contracts_dst = target_dir / ".harness" / "contracts" / "review-verdict.schema.json"
     contracts_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -2723,6 +3054,19 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     print(f"  Claude permission preset: {args.autonomy}; push_task_branches: {push_task_branches}; "
           f"task_branch_prefixes: {', '.join(branch_prefixes)}")
     print(f"  Adapters:  {', '.join(adapters)}")
+    print(f"  Stop-hook verification: {stop_verify} (Claude Code only)")
+    print(f"  Protected paths: {', '.join(protected) if protected else 'none'} (plus REVIEW.md and .github/CODEOWNERS)")
+    print("  REVIEW.md: reviewer rules, owned by the project (fill in the failure definition if it still says TODO)")
+    if ci_note:
+        print(f"  CI: {ci_note}")
+    if owner_note:
+        print(f"  CODEOWNERS: {owner_note}")
+    if ci == "github":
+        print("  Manual steps only a human can do (GitHub settings):")
+        print("    1. Protect the default branch.")
+        print("    2. Require the status check named `harness-verify` before merging.")
+        print("    3. Require review from code owners" + (" (skip this if you work alone)." if not codeowner else "."))
+        print("    4. Include administrators in these rules.")
     if is_windows():
         print("  Next step: scripts\\harness\\harness.cmd smoke-test && scripts\\harness\\harness.cmd verify --fast")
     else:
@@ -2953,6 +3297,28 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8", newline="\n")
                 print(f"  [updated] .agents/skills/{skill_name}/SKILL.md")
+            updated += 1
+
+        # Project-owned additions: created only when missing, never overwritten
+        verify_dst = target_dir / ".agents" / "skills" / "verify" / "SKILL.md"
+        if verify_dst.is_file():
+            print("  [kept] .agents/skills/verify/SKILL.md already exists")
+        else:
+            print(f"  [{'would add' if args.dry_run else 'added'}] .agents/skills/verify/SKILL.md")
+            if not args.dry_run:
+                verify_dst.parent.mkdir(parents=True, exist_ok=True)
+                verify_dst.write_text((templates_dir / "project-skills" / "verify" / "SKILL.md.tmpl").read_text(encoding="utf-8"),
+                                      encoding="utf-8", newline="\n")
+            updated += 1
+        review_dst = target_dir / "REVIEW.md"
+        if review_dst.is_file():
+            print("  [kept] REVIEW.md already exists")
+        else:
+            print(f"  [{'would add' if args.dry_run else 'added'}] REVIEW.md")
+            if not args.dry_run:
+                review_text = (templates_dir / "REVIEW.md.tmpl").read_text(encoding="utf-8")
+                review_dst.write_text(review_text.replace("{{REVIEW_FAILURE}}", DEFAULT_REVIEW_FAILURE.rstrip(".")),
+                                      encoding="utf-8", newline="\n")
             updated += 1
 
     if args.dry_run:
@@ -3535,6 +3901,277 @@ def run_autonomy_selftests(tmp_base: Path) -> None:
     print("PASS: upgraded projects without permission_preset get no allow rules")
 
 
+def run_verification_selftests(tmp_base: Path) -> None:
+    """Stop-hook verification, protected paths, REVIEW.md, verdict debt, verify skill, CI files, instruction style."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, **overrides: Any) -> Path:
+        proj = tmp_base / name
+        ns: dict[str, Any] = dict(
+            target=str(proj), project=name, topology="solo", skills="none", autonomy="balanced", max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+        )
+        ns.update(overrides)
+        if cmd_bootstrap(argparse.Namespace(**ns)) != 0:
+            fail(f"bootstrap failed for verification fixture {name}")
+        return proj
+
+    def engine_of(proj: Path) -> Path:
+        return proj / "scripts" / "harness" / "harness.py"
+
+    def commit_all(proj: Path) -> None:
+        run_capture(["git", "-C", str(proj), "config", "user.name", "Test Runner"])
+        run_capture(["git", "-C", str(proj), "config", "user.email", "test@example.com"])
+        run_capture(["git", "-C", str(proj), "add", "-A"])
+        run_capture(["git", "-C", str(proj), "commit", "-q", "-m", "chore: initial harness"])
+
+    def set_policy(proj: Path, **changes: Any) -> None:
+        p = proj / ".harness" / "autonomy.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data.update(changes)
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def stop(proj: Path, host: str, remote: bool = False, continued: bool = False) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_REMOTE"}
+        if remote:
+            env["CLAUDE_CODE_REMOTE"] = "true"
+        payload = {"hook_event_name": "Stop", "cwd": str(proj), "stop_hook_active": continued}
+        if host == "antigravity":
+            payload = {"hookEventName": "Stop", "cwd": str(proj), "continuationActive": False, "terminationReason": "NO_TOOL_CALL"}
+        return subprocess.run(
+            [sys.executable, str(engine_of(proj)), "stop", "--host", host],
+            input=json.dumps(payload), capture_output=True, text=True, env=env, check=False,
+        )
+
+    def blocked(r: subprocess.CompletedProcess[str]) -> bool:
+        return '"block"' in r.stdout and "verify.sh --fast failed" in r.stdout
+
+    # 1. Stop hook runs the checks (Claude host only)
+    sv = make("stop-verify", stop_verify="always")
+    pol = json.loads((sv / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+    if pol["stop_hook_verify"] != "always" or pol["protected_paths"] != []:
+        fail(f"bootstrap did not write the stop_hook_verify/protected_paths keys: {pol}")
+    if ".cache/" not in (sv / ".harness" / ".gitignore").read_text(encoding="utf-8").split():
+        fail("bootstrap must git-ignore .harness/.cache/")
+    if json.loads((make("stop-default").joinpath(".harness", "autonomy.json")).read_text(encoding="utf-8"))["stop_hook_verify"] != "cloud":
+        fail("bootstrap must default stop_hook_verify to cloud")
+    commit_all(sv)
+    tries_p = sv / ".harness" / ".cache" / "stop-verify.tries"
+    tasks_p = sv / ".harness" / "TASKS.json"
+    good_tasks = tasks_p.read_text(encoding="utf-8")
+    r = stop(sv, "claude")
+    if r.returncode != 0 or r.stdout.strip():
+        fail(f"a clean tree must not run verify or block: {r.stdout}")
+    (sv / "src").mkdir()
+    (sv / "src" / "a.txt").write_text("change\n", encoding="utf-8")
+    r = stop(sv, "claude")
+    if r.returncode != 0 or r.stdout.strip() or tries_p.exists():
+        fail(f"stop hook must allow when verify passes: {r.stdout!r} {r.stderr!r}")
+    tasks_p.write_text("{broken", encoding="utf-8")
+    for attempt in (1, 2, 3):
+        # Claude Code sets stop_hook_active after the first block; the verify gate must keep blocking.
+        r = stop(sv, "claude", continued=attempt > 1)
+        if r.returncode != 0 or not blocked(r) or "do not work around it" not in r.stdout:
+            fail(f"failing verify must block the stop (attempt {attempt}): {r.stdout!r} {r.stderr!r}")
+        if tries_p.read_text(encoding="utf-8").strip() != str(attempt):
+            fail("stop-verify tries counter did not advance")
+    r = stop(sv, "claude")
+    if r.returncode != 0 or "systemMessage" not in r.stdout or '"block"' in r.stdout or tries_p.exists():
+        fail(f"the 4th failing attempt must allow with a systemMessage and reset the counter: {r.stdout!r}")
+    stop(sv, "claude")  # tries = 1 again
+    tasks_p.write_text(good_tasks, encoding="utf-8")
+    r = stop(sv, "claude")
+    if r.stdout.strip() or tries_p.exists():
+        fail("a passing verify must allow and delete the tries counter")
+    # cloud mode only runs in Claude Code cloud sessions
+    set_policy(sv, stop_hook_verify="cloud")
+    tasks_p.write_text("{broken", encoding="utf-8")
+    if stop(sv, "claude").stdout.strip():
+        fail("cloud mode must not run verify without CLAUDE_CODE_REMOTE=true")
+    if not blocked(stop(sv, "claude", remote=True)):
+        fail("cloud mode must block a failing verify when CLAUDE_CODE_REMOTE=true")
+    tries_p.unlink(missing_ok=True)
+    # Other hosts keep their old behaviour
+    set_policy(sv, stop_hook_verify="always")
+    for host in ("antigravity", "codex"):
+        r = stop(sv, host)
+        if "verify.sh --fast failed" in r.stdout + r.stderr or tries_p.exists() or '"continue"' in r.stdout or r.returncode != 0:
+            fail(f"{host} must be unaffected by stop_hook_verify: {r.stdout!r} {r.stderr!r}")
+    tasks_p.write_text(good_tasks, encoding="utf-8")
+    set_policy(sv, stop_hook_verify="off")
+    tasks_p.write_text("{broken", encoding="utf-8")
+    if stop(sv, "claude").stdout.strip():
+        fail("stop_hook_verify off must not run verify")
+    tasks_p.write_text(good_tasks, encoding="utf-8")
+    print("PASS: Stop hook runs verify --fast for Claude (always/cloud), retries up to three times, other hosts unaffected")
+
+    # 2. Protected paths
+    pp = make("protect", protect=["tests/acceptance/**"])
+    pp_pol = json.loads((pp / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+    if pp_pol["protected_paths"] != ["tests/acceptance/**"]:
+        fail(f"--protect was not written to autonomy.json: {pp_pol['protected_paths']}")
+
+    def guard(proj: Path, tool: str, args_: dict[str, Any]) -> dict[str, Any]:
+        payload = json.dumps({"hookEventName": "PreToolUse", "cwd": str(proj), "toolCall": {"name": tool, "args": args_}})
+        out = run_harness_sub(engine_of(proj), ["guard", "--host", "antigravity"], stdin_text=payload).stdout
+        return json.loads(out)
+
+    for rel, want in (("tests/acceptance/login.test.js", "ask"), ("tests/unit/a.js", "allow"), ("REVIEW.md", "ask"), (".github/CODEOWNERS", "ask")):
+        got = guard(pp, "write_file", {"Path": str(pp / rel)})
+        if got["decision"] != want:
+            fail(f"protected path write {rel}: expected {want}, got {got}")
+    if "protected_paths" not in guard(pp, "write_file", {"Path": str(pp / "tests" / "acceptance" / "x.js")}).get("reason", ""):
+        fail("protected path ask must name protected_paths in .harness/autonomy.json")
+    for cmd, want in (
+        ("echo x > tests/acceptance/a.js", "ask"),
+        ("tee tests/acceptance/a.js", "ask"),
+        ("sed -i s/a/b/ tests/acceptance/a.js", "ask"),
+        ("rm -r tests/acceptance", "ask"),
+        ("mv tests/unit/a.js tests/acceptance/a.js", "ask"),
+        ("echo x > tests/unit/a.js", "allow"),
+        ("cat tests/acceptance/a.js", "allow"),
+        ("echo x > REVIEW.md", "ask"),
+    ):
+        got = guard(pp, "run_command", {"CommandLine": cmd})["decision"]
+        if got != want:
+            fail(f"protected path shell write {cmd!r}: expected {want}, got {got}")
+    pp_ask = json.loads((pp / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["ask"]
+    for rule in ("Edit(/tests/acceptance/**)", "Edit(/REVIEW.md)", "Edit(/.github/CODEOWNERS)"):
+        if rule not in pp_ask:
+            fail(f"settings are missing ask rule {rule}")
+    rx = glob_to_regex("tests/**/fixtures/*.json")
+    if not rx.match("tests/a/b/fixtures/x.json") or not rx.match("tests/fixtures/x.json") or rx.match("tests/a/fixtures/b/x.json") or rx.match("src/tests/fixtures/x.json"):
+        fail("glob_to_regex mishandles ** or *")
+    if not glob_to_regex("*.lock").match("a/b/yarn.lock") or glob_to_regex("/a?c").match("a/c") or not glob_to_regex("/a?c").match("abc"):
+        fail("glob_to_regex mishandles unanchored patterns or ?")
+    print("PASS: protected_paths asks on write tools and shell writes, renders Edit ask rules; REVIEW.md and CODEOWNERS are always protected")
+
+    # 3. REVIEW.md
+    rv = make("review", review_failure="someone sees another user's data")
+    review_p = rv / "REVIEW.md"
+    review_txt = review_p.read_text(encoding="utf-8")
+    if "Failure in this project means: someone sees another user's data. That is always P0 or P1." not in review_txt or "{{" in review_txt:
+        fail("REVIEW.md did not render --review-failure")
+    if len(review_txt.split()) > 150 or "at most five P2" not in review_txt:
+        fail("REVIEW.md must stay short and cap P2 findings")
+    review_p.write_text(review_txt + "\nOWNER_EDIT_MARKER\n", encoding="utf-8")
+    make("review", force=True)
+    if "OWNER_EDIT_MARKER" not in review_p.read_text(encoding="utf-8"):
+        fail("a second bootstrap (even with --force) overwrote REVIEW.md")
+    if cmd_upgrade(argparse.Namespace(target=str(rv), dry_run=False, update_skills=True, skip_smoke=True)) != 0:
+        fail("upgrade --update-skills failed")
+    if "OWNER_EDIT_MARKER" not in review_p.read_text(encoding="utf-8"):
+        fail("upgrade --update-skills overwrote REVIEW.md")
+    review_p.unlink()
+    if cmd_upgrade(argparse.Namespace(target=str(rv), dry_run=False, update_skills=True, skip_smoke=True)) != 0 or "TODO" not in review_p.read_text(encoding="utf-8"):
+        fail("upgrade --update-skills must create a missing REVIEW.md with the TODO failure text")
+    senior = (rv / ".agents" / "skills" / "senior-review" / "SKILL.md").read_text(encoding="utf-8")
+    for token in ("git show main:REVIEW.md", "Review context", "--append-debt"):
+        if token not in senior:
+            fail(f"senior-review skill is missing {token!r}")
+    if "--append-debt" not in (rv / ".agents" / "skills" / "task-execution" / "SKILL.md").read_text(encoding="utf-8"):
+        fail("task-execution skill must use validate-verdict --append-debt")
+    print("PASS: REVIEW.md renders the failure text and is never overwritten; reviewer skills use it")
+
+    # 4. validate-verdict: P2 cap warning and --append-debt
+    def verdict(decision: str, findings: list[dict[str, Any]]) -> str:
+        return json.dumps({
+            "task_id": "T-001", "cycle": 1, "verdict": decision, "summary": "ok", "findings": findings,
+            "checks": {"acceptance_criteria": "pass", "security_and_boundaries": "pass",
+                       "error_handling_and_edge_cases": "pass", "ponytail_simplicity": "pass"},
+        })
+
+    def p2(n: int) -> dict[str, Any]:
+        return {"severity": "P2", "file": f"src/f{n}.py", "line": n, "issue": f"naming {n}", "recommendation": f"rename {n}"}
+
+    def vv(*extra: str, text: str) -> subprocess.CompletedProcess[str]:
+        return run_harness_sub(engine_of(rv), ["validate-verdict", "--target", str(rv), *extra, "-"], stdin_text=text)
+
+    debt_p = rv / ".harness" / "TECH_DEBT.md"
+    debt_before = debt_p.read_text(encoding="utf-8")
+    r = vv(text=verdict("APPROVE", [p2(i) for i in range(1, 8)]))
+    if r.returncode != 0 or "WARNING" not in r.stderr or debt_p.read_text(encoding="utf-8") != debt_before:
+        fail(f"more than five P2 must warn, exit 0 and not touch TECH_DEBT without --append-debt: {r.returncode} {r.stderr!r}")
+    r = vv("--append-debt", text=verdict("APPROVE", [p2(i) for i in range(1, 4)]))
+    debt_now = debt_p.read_text(encoding="utf-8")
+    if r.returncode != 0 or "## From reviews" not in debt_now or "- [T-001] src/f2.py:2 — naming 2 (fix: rename 2)" not in debt_now:
+        fail(f"--append-debt did not append P2 findings: {r.returncode} {r.stderr!r} {debt_now!r}")
+    if "WARNING" in r.stderr:
+        fail("no warning expected for three P2 findings")
+    r = vv("--append-debt", text=verdict("APPROVE", [p2(i) for i in range(1, 5)]))
+    after = debt_p.read_text(encoding="utf-8")
+    if after.count("- [T-001]") != 4 or after.count("## From reviews") != 1 or after.count("naming 2") != 1:
+        fail(f"--append-debt must be idempotent and add only new lines: {after!r}")
+    blocker = {"severity": "P1", "file": "src/x.py", "issue": "bug", "recommendation": "fix"}
+    r = vv("--append-debt", text=verdict("CHANGES_REQUESTED", [blocker, p2(9)]))
+    if r.returncode != 0 or debt_p.read_text(encoding="utf-8") != after:
+        fail("a CHANGES_REQUESTED verdict must append nothing")
+    print("PASS: validate-verdict warns above five P2 findings and --append-debt logs P2 debt once, on APPROVE only")
+
+    # 5. verify skill is project-owned
+    vs = rv / ".agents" / "skills" / "verify" / "SKILL.md"
+    vs_txt = vs.read_text(encoding="utf-8")
+    vs_desc = skill_description(vs_txt)
+    if not (rv / ".claude" / "skills" / "verify" / "SKILL.md").is_file() or "{{" in vs_txt:
+        fail("verify skill must exist in .agents/skills and its .claude/skills mirror, fully rendered")
+    if len(vs_desc.split()) > 30 or "Use when" not in vs_desc:
+        fail(f"verify skill description must be <= 30 words and name a trigger: {vs_desc!r}")
+    for heading in ("## Run it", "## For every change", "## Preferred device or browser", "## Known slow or flaky parts"):
+        if heading not in vs_txt:
+            fail(f"verify skill is missing section {heading}")
+    vs.write_text(vs_txt + "\nOWNER_VERIFY_MARKER\n", encoding="utf-8")
+    if cmd_upgrade(argparse.Namespace(target=str(rv), dry_run=False, update_skills=True, skip_smoke=True)) != 0:
+        fail("upgrade --update-skills failed")
+    if "OWNER_VERIFY_MARKER" not in vs.read_text(encoding="utf-8"):
+        fail("upgrade --update-skills overwrote the project-owned verify skill")
+    shutil.rmtree(rv / ".agents" / "skills" / "verify")
+    if cmd_upgrade(argparse.Namespace(target=str(rv), dry_run=False, update_skills=True, skip_smoke=True)) != 0 or not vs.is_file():
+        fail("upgrade --update-skills must add a missing verify skill")
+    print("PASS: verify skill is rendered, mirrored, kept on upgrade and added when missing")
+
+    # 6. CI workflow and CODEOWNERS
+    ci = make("ci", ci="github", codeowner="@acme/team", protect=["tests/acceptance/**"])
+    wf = (ci / ".github" / "workflows" / "harness-verify.yml").read_text(encoding="utf-8")
+    for token in ("bash scripts/harness/verify.sh --full", "harness-verify:", "pull_request:", "contents: read", "runs-on: ubuntu-latest", "actions/checkout@"):
+        if token not in wf:
+            fail(f"CI workflow is missing {token!r}")
+    if "\t" in wf or "if:" in wf or "secrets." in wf or "{{" in wf:
+        fail("CI workflow must be plain, unconditional and secret-free")
+    owners = (ci / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    for token in ("/scripts/harness/ @acme/team", "/tests/acceptance/** @acme/team", "/REVIEW.md @acme/team", "/.harness/autonomy.json @acme/team"):
+        if token not in owners:
+            fail(f"CODEOWNERS is missing {token!r}")
+    if (tmp_base / "stop-verify" / ".github").exists():
+        fail("--ci defaults to none and must not write .github/")
+    pre = tmp_base / "ci-existing"
+    (pre / ".github").mkdir(parents=True)
+    (pre / ".github" / "CODEOWNERS").write_text("* @me\n", encoding="utf-8")
+    make("ci-existing", codeowner="@acme/team")
+    if (pre / ".github" / "CODEOWNERS").read_text(encoding="utf-8") != "* @me\n":
+        fail("an existing CODEOWNERS must not be modified")
+    print("PASS: --ci github writes the workflow, --codeowner writes CODEOWNERS and never edits an existing one")
+
+    # 7. doctor instruction_style
+    def style(proj: Path) -> dict[str, str]:
+        out = run_harness_sub(engine_of(proj), ["doctor", "--target", str(proj), "--json"]).stdout
+        return [c for c in json.loads(out)["checks"] if c["check"] == "instruction_style"][0]
+
+    if style(rv)["status"] != "PASS":
+        fail(f"a fresh project must pass instruction_style: {style(rv)}")
+    agents_p = rv / "AGENTS.md"
+    agents_txt = agents_p.read_text(encoding="utf-8")
+    agents_p.write_text(agents_txt + "\nIMPORTANT: ALWAYS do x\n", encoding="utf-8")
+    st = style(rv)
+    if st["status"] != "WARN" or "AGENTS.md (2)" not in st["detail"] or "normal sentence" not in st["detail"]:
+        fail(f"shouted rules must warn with file and count: {st}")
+    agents_p.write_text(agents_txt + "\n```\nyou MUST NEVER do x\n```\nUse `ALWAYS` sparingly. P0 HITL APPROVE BLOCKED SSOT TODO\n", encoding="utf-8")
+    if style(rv)["status"] != "PASS":
+        fail(f"fenced code, inline code and terms like P0/HITL must not trigger instruction_style: {style(rv)}")
+    agents_p.write_text(agents_txt, encoding="utf-8")
+    print("PASS: doctor instruction_style warns on shouted rules and ignores code and glossary terms")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -3625,6 +4262,10 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                 if not budget_checks or budget_checks[0]["status"] != "PASS":
                     raise AssertionError(f"fresh harness exceeds its instruction budget: {budget_checks}")
                 print(f"PASS: instruction budget ({budget_checks[0]['detail']})")
+                style_checks = [c for c in json.loads(doc_budget.stdout)["checks"] if c["check"] == "instruction_style"]
+                if not style_checks or style_checks[0]["status"] != "PASS":
+                    raise AssertionError(f"fresh harness has shouted instructions: {style_checks}")
+                print("PASS: instruction style (no shouted rules in AGENTS.md, CLAUDE.md or project skills)")
 
                 if topo == "6":
                     run_capture(["git", "-C", str(proj_dir), "config", "user.name", "Test Runner"])
@@ -3835,6 +4476,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
 
             print("=== Self-test: autonomy presets, push policy and Claude permissions ===")
             run_autonomy_selftests(tmp_base)
+            print("=== Self-test: stop-hook verification, protected paths, REVIEW.md, CI ===")
+            run_verification_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -3918,6 +4561,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot.add_argument("--adapters", default="antigravity,claude,codex", help="Comma list or 'all' (antigravity,claude,codex,cursor,gemini)")
     p_boot.add_argument("--os", default="auto", choices=["auto", "unix", "windows"])
     p_boot.add_argument("--model", default="", help="Model id the harness is being set up with (recorded for later reviews)")
+    p_boot.add_argument("--stop-verify", dest="stop_verify", default="cloud", choices=list(STOP_VERIFY_MODES),
+                        help="Claude Code Stop hook runs verify --fast: off, cloud (cloud sessions only, default) or always")
+    p_boot.add_argument("--protect", action="append", default=[],
+                        help="Gitignore-style glob of files that decide what passes, e.g. 'tests/acceptance/**' (repeatable or comma-separated)")
+    p_boot.add_argument("--review-failure", dest="review_failure", default="",
+                        help="One sentence for REVIEW.md: the worst thing a bug can cause in this project")
+    p_boot.add_argument("--ci", default="none", choices=["github", "none"],
+                        help="github writes .github/workflows/harness-verify.yml (runs verify.sh --full on every PR)")
+    p_boot.add_argument("--codeowner", default="",
+                        help="Handle or team (e.g. @acme/platform) that owns the files that decide what passes; writes .github/CODEOWNERS")
     p_boot.add_argument("--force", action="store_true")
     p_boot.set_defaults(func=cmd_bootstrap)
 
@@ -3944,6 +4597,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_vv = sub.add_parser("validate-verdict", help="Validate Senior Reviewer JSON verdict")
     p_vv.add_argument("--max-cycles", dest="max_cycles", type=int, default=None)
+    p_vv.add_argument("--append-debt", dest="append_debt", action="store_true",
+                      help="On a valid APPROVE, append the P2 findings to .harness/TECH_DEBT.md (idempotent)")
+    p_vv.add_argument("--target", default="", help="Project root for --append-debt and the max_review_cycles lookup")
     p_vv.add_argument("file", nargs="?", default="-")
     p_vv.set_defaults(func=cmd_validate_verdict)
 
