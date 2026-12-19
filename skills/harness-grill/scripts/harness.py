@@ -76,6 +76,10 @@ DEFAULT_POLICY: dict[str, Any] = {
         r"supabase\s+db\s+push",
         r"(npm|pnpm|yarn|bun)\s+(install|add)(\s|$)",
         r"(pip|pip3|uv\s+pip)\s+install(\s|$)",
+        r"git\s+checkout\s+(-f\s+)?(--(\s|$)|\.(\s|$))",
+        r"git\s+restore(\s|$)(?![^;&|]*--staged)",
+        r"git\s+stash\s+(drop|clear)(\s|$)",
+        r"git\s+clean\s+[^;&|]*(-[a-zA-Z]*f|--force)",
     ],
     "deny_file_patterns": [
         r"(^|/)\.env$",
@@ -450,21 +454,15 @@ def render_adapter_files(
         claude_settings = {
             "permissions": {
                 "deny": [
-                    "Read(./.env)",
-                    "Read(./.env.local)",
-                    "Read(./.env.production)",
-                    "Edit(./.env)",
-                    "Edit(./.env.local)",
-                    "Edit(./.env.production)",
-                    "Write(./.env)",
-                    "Write(./.env.local)",
-                    "Write(./.env.production)",
-                ]
+                    f"{tool}({name})"
+                    for tool in ("Read", "Edit", "Write")
+                    for name in (".env", ".env.local", ".env.development", ".env.staging", ".env.production")
+                ] + ["Read(*.pem)", "Read(*.key)"]
             },
             "hooks": {
                 "PreToolUse": [
                     {
-                        "matcher": "Bash|Edit|Write|Read",
+                        "matcher": "Bash|PowerShell|Edit|Write|Read",
                         "hooks": [
                             {
                                 "type": "command",
@@ -777,6 +775,156 @@ def cmd_sync(args: argparse.Namespace) -> int:
 # Subcommand: guard (Multi-protocol PreToolUse hook)
 # ---------------------------------------------------------------------------
 
+_GIT_ARG = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
+_GIT_GLOBAL_OPTS_RE = re.compile(
+    r"(?<![\w.-])git((?:\s+(?:-[Cc]\s+" + _GIT_ARG
+    + r"|--(?:git-dir|work-tree)(?:=|\s+)" + _GIT_ARG
+    + r"|--no-pager|-P|--bare))+)(?=\s)"
+)
+_HEREDOC_RE = re.compile(r"""(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([A-Za-z_]\w*))""")
+_DEPENDENCY_INSTALL_RE = re.compile(
+    r"\s*((npm|pnpm|yarn|bun)\s+(install|add)|(pip|pip3|uv\s+pip)\s+install)", re.IGNORECASE
+)
+
+
+def normalize_git_command(command: str) -> str:
+    """Rewrite `git -C x -c k=v --no-pager ...` to plain `git ...` so deny/ask patterns still match."""
+    return _GIT_GLOBAL_OPTS_RE.sub("git", command)
+
+
+def find_heredocs(text: str) -> list[dict[str, Any]]:
+    """Locate heredoc bodies. Each item: delimiter, quoted, op_start, body_start, body_end, end, body."""
+    found: list[dict[str, Any]] = []
+    pos = 0
+    for m in _HEREDOC_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        delim = m.group(2) or m.group(3) or m.group(5)
+        quoted = bool(m.group(2) or m.group(3) or m.group(4))
+        strip_tabs = m.group(1) == "-"
+        nl = text.find("\n", m.end())
+        if nl == -1:
+            continue
+        body_start = nl + 1
+        cursor = body_start
+        body_end = len(text)
+        end = len(text)
+        while cursor <= len(text):
+            line_end = text.find("\n", cursor)
+            if line_end == -1:
+                line_end = len(text)
+            line = text[cursor:line_end].rstrip("\r")
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
+                body_end = cursor
+                end = min(line_end + 1, len(text))
+                break
+            if line_end >= len(text):
+                break
+            cursor = line_end + 1
+        found.append({
+            "delimiter": delim,
+            "quoted": quoted,
+            "op_start": m.start(),
+            "body_start": body_start,
+            "body_end": body_end,
+            "end": end,
+            "body": text[body_start:body_end],
+        })
+        pos = end
+    return found
+
+
+def strip_quoted_heredoc_bodies(text: str) -> str:
+    """Remove bodies of quoted heredocs (<<'EOF'): they are literal data, not shell words."""
+    out = text
+    for hd in reversed(find_heredocs(text)):
+        if hd["quoted"]:
+            out = out[:hd["body_start"]] + out[hd["end"]:]
+    return out
+
+
+_MSG_FLAG_RE = re.compile(r"""(?:^|\s)(?:-[a-zA-Z]*m\s*|--message(?:=|\s+))""")
+_FILE_FLAG_RE = re.compile(r"""(?:^|\s)(?:-F\s*|--file(?:=|\s+))(?:"([^"]*)"|'([^']*)'|(\S+))""")
+_MSG_VALUE_RE = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)""", re.DOTALL)
+_CAT_HEREDOC_RE = re.compile(r""""?\$\(\s*cat\s+<<""")
+
+
+def extract_commit_message(command: str, base_dir: Path) -> str | None:
+    """Full commit message of a `git commit` command, or None when it cannot be determined
+    (editor flow, unreadable -F file, ...)."""
+    m_commit = re.search(r"(^|[;&|\s])git\s+commit(\s|$)", command)
+    if not m_commit:
+        return None
+    text = command[m_commit.start():]
+    heredocs = find_heredocs(text)
+    spans = [(h["body_start"], h["end"]) for h in heredocs]
+
+    def in_heredoc_body(idx: int) -> bool:
+        return any(a <= idx < b for a, b in spans)
+
+    parts: list[str] = []
+    for m in _MSG_FLAG_RE.finditer(text):
+        if in_heredoc_body(m.start()):
+            continue
+        rest = text[m.end():]
+        if _CAT_HEREDOC_RE.match(rest):
+            hd = next((h for h in heredocs if h["op_start"] >= m.end()), None)
+            if hd is not None:
+                parts.append(hd["body"].strip("\n"))
+            continue
+        mv = _MSG_VALUE_RE.match(rest)
+        if not mv:
+            continue
+        if mv.group(1) is not None:
+            val = re.sub(r"\\([\"\\$`])", r"\1", mv.group(1))
+        else:
+            val = mv.group(2) if mv.group(2) is not None else (mv.group(3) or "")
+        parts.append(val.replace("\\n", "\n"))
+
+    for m in _FILE_FLAG_RE.finditer(text):
+        if in_heredoc_body(m.start()):
+            continue
+        target = m.group(1) or m.group(2) or m.group(3) or ""
+        if target == "-":
+            if heredocs:
+                parts.append(heredocs[0]["body"])
+            continue
+        fpath = Path(target).expanduser()
+        if not fpath.is_absolute():
+            fpath = base_dir / fpath
+        try:
+            parts.append(fpath.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            # An unreadable -F target (or a later `grep -F x` in the same line) must not
+            # disable the checks on the parts that were extracted.
+            continue
+
+    message = "\n\n".join(p for p in parts if p is not None)
+    return message if message.strip() else None
+
+
+PROTECTED_CONTROL_FILES = (
+    ".harness/autonomy.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+)
+
+
+def is_protected_control_path(fp: str, repo_root: Path) -> bool:
+    norm = fp.replace("\\", "/").strip().strip("'\"")
+    if not norm:
+        return False
+    try:
+        candidate = Path(norm)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        rel = candidate.resolve().relative_to(repo_root.resolve()).as_posix()
+    except (ValueError, OSError):
+        rel = norm[2:] if norm.startswith("./") else norm
+    rel = rel.lower()
+    return rel in PROTECTED_CONTROL_FILES or rel.startswith("scripts/harness/")
+
+
 def cmd_guard(args: argparse.Namespace) -> int:
     raw = sys.stdin.read().strip()
     try:
@@ -850,31 +998,41 @@ def cmd_guard(args: argparse.Namespace) -> int:
                 if isinstance(tinput.get(k), str) and tinput[k]:
                     file_paths.append(tinput[k])
 
-    deny_file_res = [re.compile(convert_posix_classes(p), re.IGNORECASE) for p in policy.get("deny_file_patterns", [])]
+    deny_file_res = [(p, re.compile(convert_posix_classes(p), re.IGNORECASE)) for p in policy.get("deny_file_patterns", [])]
     allow_file_res = [re.compile(convert_posix_classes(p), re.IGNORECASE) for p in policy.get("allow_file_patterns", [])]
 
-    def is_secret_path(p: str) -> bool:
+    def secret_path_match(p: str) -> str | None:
+        """Return the deny_file_patterns entry matching `p`, or None."""
         norm = p.replace("\\", "/").strip().strip("'\"")
         if not norm:
-            return False
+            return None
         for rx in allow_file_res:
             if rx.search(norm):
-                return False
-        for rx in deny_file_res:
+                return None
+        for pat, rx in deny_file_res:
             if rx.search(norm):
-                return True
-        return False
+                return pat
+        return None
 
     # 1. File-level secret checks
     for fp in file_paths:
-        if is_secret_path(fp):
-            return emit("deny", f"Access to secret file '{fp}' is blocked by .harness/AUTONOMY.md (use .env.example instead).")
+        matched = secret_path_match(fp)
+        if matched:
+            return emit(
+                "deny",
+                f"Access to secret file '{fp}' is blocked by .harness/AUTONOMY.md (use .env.example instead) "
+                f"(matched deny_file_patterns '{matched}').",
+            )
 
     # 2. Committed SQL migration immutability guard
     write_tools = {
         "write_file", "edit_file", "write_to_file", "replace_file_content",
         "multi_replace_file_content", "edit", "write", "replace",
     }
+    if tool_name.lower() in write_tools:
+        for fp in file_paths:
+            if is_protected_control_path(fp, repo_root):
+                return emit("ask", "Editing the harness guardrails requires Human-in-the-Loop approval.")
     if policy.get("protect_committed_migrations", True) and tool_name.lower() in write_tools:
         for fp in file_paths:
             norm = fp.replace("\\", "/")
@@ -897,46 +1055,59 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
     # 3. Shell command checks
     if command:
-        for token in re.split(r"[\s;&|<>()=]+", command):
+        norm_command = normalize_git_command(command)
+        token_text = strip_quoted_heredoc_bodies(command)
+        for token in re.split(r"[\s;&|<>()=]+", token_text):
             clean_tok = token.strip("'\"")
-            if is_secret_path(clean_tok):
-                return emit("deny", f"Shell access to secret file '{clean_tok}' is blocked by .harness/AUTONOMY.md.")
+            matched = secret_path_match(clean_tok)
+            if matched:
+                return emit(
+                    "deny",
+                    f"Shell access to secret file '{clean_tok}' is blocked by .harness/AUTONOMY.md "
+                    f"(matched deny_file_patterns '{matched}').",
+                )
 
         for pat in policy.get("deny_command_patterns", []):
             rx = re.compile(convert_posix_classes(pat), re.IGNORECASE)
-            if rx.search(command):
+            if rx.search(norm_command) or rx.search(command):
                 return emit("deny", f"Destructive command blocked by .harness/AUTONOMY.md policy (matched '{pat}').")
 
-        if re.search(r"(^|[;&|\s])git\s+commit(\s|$)", command):
+        if re.search(r"(^|[;&|\s])git\s+commit(\s|$)", norm_command):
             git_policy = policy.get("git_policy") or {}
+            cwd_hint = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else None
+            commit_msg = extract_commit_message(norm_command, Path(cwd_hint) if cwd_hint else repo_root)
             if git_policy.get("allow_ai_coauthorship") is False:
-                if re.search(
-                    r"(co-authored-by\s*:.*(claude|anthropic|openai|codex|copilot|gemini|antigravity|cursor|aider|devin|bot|ai\b|noreply@anthropic\.com)|generated\s+(with|by)\s+(claude|codex|antigravity|ai))",
-                    command,
-                    re.IGNORECASE | re.DOTALL,
-                ):
+                coauthor_re = (
+                    r"(co-authored-by\s*:.*(claude|anthropic|openai|codex|copilot|gemini|antigravity|cursor|aider|devin|bot|ai\b|noreply@anthropic\.com)|generated\s+(with|by)\s+(claude|codex|antigravity|ai))"
+                )
+                haystacks = [command] + ([commit_msg] if commit_msg else [])
+                if any(re.search(coauthor_re, h, re.IGNORECASE | re.DOTALL) for h in haystacks):
                     return emit(
                         "deny",
                         "AI co-authorship trailers are disabled by .harness/autonomy.json (git_policy.allow_ai_coauthorship=false).",
                     )
-            if git_policy.get("conventional_commits") is True:
-                m_msg = re.search(r"(?:^|\s)-m\s+(?:\"([^\"]+)\"|'([^']+)')", command)
-                if m_msg:
-                    raw_msg = (m_msg.group(1) or m_msg.group(2) or "").replace("\\n", "\n")
-                    first_line = raw_msg.splitlines()[0].strip() if raw_msg else ""
-                    if first_line and not re.match(
-                        r"^(feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert)(\([a-zA-Z0-9._/-]+\))?!?: .+",
-                        first_line,
-                    ):
-                        return emit(
-                            "deny",
-                            f"Commit message '{first_line}' must follow Conventional Commits (e.g. 'feat: add endpoint').",
-                        )
+            if git_policy.get("conventional_commits") is True and commit_msg:
+                first_line = next((ln.strip() for ln in commit_msg.splitlines() if ln.strip()), "")
+                if first_line and not re.match(
+                    r"^(feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert)(\([\w./-]+\))?!?: .+",
+                    first_line,
+                ):
+                    return emit(
+                        "deny",
+                        f"Commit message '{first_line}' must follow Conventional Commits (e.g. 'feat: add endpoint').",
+                    )
 
         for pat in policy.get("ask_command_patterns", []):
             rx = re.compile(convert_posix_classes(pat), re.IGNORECASE)
-            if rx.search(command):
-                return emit("ask", f"Command requires Human-in-the-Loop approval per .harness/AUTONOMY.md: {command}")
+            m_ask = rx.search(norm_command)
+            if m_ask:
+                reason = (
+                    f"Command requires Human-in-the-Loop approval per .harness/AUTONOMY.md "
+                    f"(matched ask_command_patterns '{pat}'): {command}"
+                )
+                if _DEPENDENCY_INSTALL_RE.match(m_ask.group(0)):
+                    reason += " Dependency changes are a Human-in-the-Loop gate: new packages run code on this machine."
+                return emit("ask", reason)
 
     return emit("allow")
 
@@ -2542,6 +2713,68 @@ def run_project_suite(repo: Path) -> None:
     assert_true(ag_guard("run_command", {"CommandLine": "git status"})["decision"] == "allow", "did not allow git status")
     print("PASS: Antigravity PreToolUse protocol (Unix + Windows PowerShell + .env + git_policy)")
 
+    def ag_decision(cmd: str) -> str:
+        return ag_guard("run_command", {"CommandLine": cmd})["decision"]
+
+    # 4b. git global options cannot bypass deny/ask patterns
+    assert_true(ag_decision("git -C /tmp/x push --force origin main") == "deny", "did not deny git -C push --force")
+    assert_true(ag_decision("git -C . reset --hard HEAD~1") == "deny", "did not deny git -C reset --hard")
+    assert_true(ag_decision("git -c user.name=x push origin feat/T-1") == "ask", "did not ask on git -c push")
+    print("PASS: git global options (-C/-c) are normalized before pattern matching")
+
+    # 4c. commit message extraction: -F file, heredoc, Unicode scope
+    msg_file = repo / "msg.txt"
+    try:
+        msg_file.write_text("wip stuff", encoding="utf-8")
+        assert_true(ag_decision("git commit -F msg.txt") == "deny", "did not enforce Conventional Commits for -F file")
+        msg_file.write_text("feat: add x", encoding="utf-8")
+        assert_true(ag_decision("git commit -F msg.txt") == "allow", "did not allow valid -F file message")
+        msg_file.write_text("feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>", encoding="utf-8")
+        assert_true(ag_decision("git commit -F msg.txt") == "deny", "did not deny AI co-authorship in -F file")
+    finally:
+        if msg_file.exists():
+            msg_file.unlink()
+    assert_true(
+        ag_decision("git commit -m \"$(cat <<'EOF'\nwip stuff\nEOF\n)\"") == "deny",
+        "did not enforce Conventional Commits for heredoc message",
+    )
+    assert_true(
+        ag_decision("git commit -m \"$(cat <<'EOF'\nfeat: add x\nEOF\n)\"") == "allow",
+        "did not allow valid heredoc commit message",
+    )
+    assert_true(ag_decision('git commit -m "chore(arnés): update"') == "allow", "rejected a Unicode commit scope")
+    print("PASS: commit message checks cover -F files, heredocs and Unicode scopes")
+
+    # 4d. secret-file scan ignores quoted heredoc bodies; messages name the matched pattern
+    assert_true(
+        ag_decision("node - <<'EOF'\nconst v = p.key;\nconsole.log(v)\nEOF") == "allow",
+        "quoted heredoc body was scanned as a secret file",
+    )
+    r_key = ag_guard("run_command", {"CommandLine": "cat server.key"})
+    assert_true(r_key["decision"] == "deny" and "deny_file_patterns" in r_key.get("reason", ""), "secret denial did not name the pattern")
+    r_npm = ag_guard("run_command", {"CommandLine": "npm install left-pad"})
+    assert_true(r_npm["decision"] == "ask" and "Dependency changes" in r_npm.get("reason", ""), "dependency ask missing HITL sentence")
+    print("PASS: heredoc-aware secret scan and pattern-naming block messages")
+
+    # 4e. discarding uncommitted work requires approval
+    assert_true(ag_decision("git checkout -- src/a.js") == "ask", "did not ask on git checkout -- <path>")
+    assert_true(ag_decision("git restore --staged a.js") == "allow", "did not allow git restore --staged")
+    assert_true(ag_decision("git restore a.js") == "ask", "did not ask on git restore")
+    assert_true(ag_decision("git stash drop") == "ask", "did not ask on git stash drop")
+    print("PASS: commands that discard uncommitted work are HITL-gated")
+
+    # 4f. harness controls are protected from edits
+    assert_true(
+        ag_guard("write_file", {"Path": str(repo / ".harness" / "autonomy.json")})["decision"] == "ask",
+        "did not ask when editing .harness/autonomy.json",
+    )
+    assert_true(
+        ag_guard("write_file", {"Path": "scripts/harness/guard-pretool.sh"})["decision"] == "ask",
+        "did not ask when editing scripts/harness",
+    )
+    assert_true(ag_guard("write_file", {"Path": str(repo / "src" / "a.js")})["decision"] == "allow", "did not allow a normal write")
+    print("PASS: edits to harness guardrails require HITL approval")
+
     # 5. Claude Code PreToolUse payloads
     r = run_harness_sub(
         engine,
@@ -2556,6 +2789,47 @@ def run_project_suite(repo: Path) -> None:
     )
     assert_true(r.returncode == 0 and r.stdout.strip() == "", f"Claude allow failed: {r.stdout}")
     print("PASS: Claude Code PreToolUse protocol (deny / allow)")
+
+    r = run_harness_sub(
+        engine,
+        ["guard", "--host", "claude"],
+        stdin_text=json.dumps({
+            "hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "PowerShell",
+            "tool_input": {"command": "Remove-Item -Recurse -Force C:\\"},
+        }),
+    )
+    assert_true('"permissionDecision": "deny"' in r.stdout, f"Claude did not deny PowerShell Remove-Item: {r.stdout}")
+    print("PASS: Claude Code PowerShell tool payload is guarded")
+
+    # 5b. launchers fail closed when the interpreter is broken (e.g. Windows Store python stub exits 49)
+    if platform.system() != "Windows":
+        fake_dir = Path(tempfile.mkdtemp(prefix="hg-fakepy-"))
+        try:
+            for name in ("python3", "python"):
+                (fake_dir / name).write_text("#!/bin/sh\nexit 49\n", encoding="utf-8")
+                (fake_dir / name).chmod(0o755)
+            for tool in ("bash", "env", "dirname", "cat"):
+                found = shutil.which(tool)
+                if found:
+                    (fake_dir / tool).symlink_to(found)
+            guard_sh = repo / "scripts" / "harness" / "guard-pretool.sh"
+            payload_text = json.dumps({"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git status"}})
+            base_env = {k: v for k, v in os.environ.items() if k != "HARNESS_PYTHON"}
+            broken_env = dict(base_env, PATH=str(fake_dir))
+            r = subprocess.run(
+                [str(fake_dir / "bash"), str(guard_sh), "--host", "claude"],
+                input=payload_text, capture_output=True, text=True, env=broken_env, check=False,
+            )
+            assert_true(r.returncode == 2, f"guard launcher did not fail closed (exit {r.returncode}): {r.stderr}")
+            good_env = dict(broken_env, HARNESS_PYTHON=sys.executable)
+            r = subprocess.run(
+                [str(fake_dir / "bash"), str(guard_sh), "--host", "claude"],
+                input=payload_text, capture_output=True, text=True, env=good_env, check=False,
+            )
+            assert_true(r.returncode == 0, f"guard launcher with HARNESS_PYTHON failed (exit {r.returncode}): {r.stderr}")
+        finally:
+            shutil.rmtree(fake_dir, ignore_errors=True)
+        print("PASS: guard launcher fails closed on a broken interpreter and honors HARNESS_PYTHON")
 
     # 6. Codex & Gemini CLI PreToolUse payloads
     for cli in ("codex", "gemini"):

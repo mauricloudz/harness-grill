@@ -2,6 +2,21 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Guard fails closed:** the `.sh`/`.cmd`/`.ps1` launchers now probe for a real Python 3 (the Windows Store `python3` stub exits 49 and previously let every tool call through), honor `HARNESS_PYTHON`, and the guard launchers convert any exit code other than 0/2 (or a missing interpreter) into a block (exit 2). `check-stop.sh` warns and exits 0 without Python so a broken Stop hook cannot trap the agent.
+- `git -C <path> push --force`, `git -c k=v reset --hard` and other git global options no longer bypass the deny/ask patterns.
+- Conventional Commits and the AI co-authorship ban now also cover `git commit -F <file>`, `-F -`, repeated `-m` and `-m "$(cat <<'EOF' ...)"` heredocs.
+- Conventional Commits scopes accept Unicode letters (e.g. `chore(arnés): ...`).
+- Bodies of quoted heredocs (`<<'EOF'`) are no longer scanned for secret-file names (false positive on JS `p.key`).
+
+### Changed
+- Block and ask messages name the matched pattern; dependency installs add a Human-in-the-Loop sentence.
+- New ask patterns for commands that discard uncommitted work: `git checkout -- <path>`/`git checkout .`, `git restore` (without `--staged`), `git stash drop|clear`, `git clean -f`.
+- Edits to `.harness/autonomy.json`, `.claude/settings.json`, `.claude/settings.local.json` and `scripts/harness/**` through write tools now require Human-in-the-Loop approval.
+- Claude adapter: the `PreToolUse` matcher is `Bash|PowerShell|Edit|Write|Read`, and `permissions.deny` uses depth-independent rules (`Read(.env)`, `Read(*.pem)`, `Read(*.key)`, ...).
+
 ## [0.3.0] - 2026-12-15
 
 **Less agents, more skills.** The harness now centers on one capable agent that loads project skills on demand, with the read-only Senior Reviewer as its only subagent.

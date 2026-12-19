@@ -27,7 +27,11 @@
     "git[[:space:]]+push([[:space:]]|$)",
     "supabase[[:space:]]+db[[:space:]]+push",
     "(npm|pnpm|yarn|bun)[[:space:]]+(install|add)([[:space:]]|$)",
-    "(pip|pip3|uv[[:space:]]+pip)[[:space:]]+install([[:space:]]|$)"
+    "(pip|pip3|uv[[:space:]]+pip)[[:space:]]+install([[:space:]]|$)",
+    "git[[:space:]]+checkout[[:space:]]+(-f[[:space:]]+)?(--([[:space:]]|$)|\\.([[:space:]]|$))",
+    "git[[:space:]]+restore([[:space:]]|$)(?![^;&|]*--staged)",
+    "git[[:space:]]+stash[[:space:]]+(drop|clear)([[:space:]]|$)",
+    "git[[:space:]]+clean[[:space:]]+[^;&|]*(-[a-zA-Z]*f|--force)"
   ],
   "deny_file_patterns": [
     "(^|/)\\.env$",

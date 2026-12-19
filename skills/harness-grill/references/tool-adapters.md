@@ -25,7 +25,7 @@ Harness Grill maintains one Source of Truth in `AGENTS.md` and `.harness/`, and 
 - **Root instructions:** `CLAUDE.md` containing `@AGENTS.md` and pointer to `.harness/`.
 - **Skills:** `.claude/skills/<skill-name>/SKILL.md`. Claude Code does **not** read `.agents/skills/`, so `sync-adapters.sh` mirrors every `.agents/skills/<skill-name>/` (the SSOT) into `.claude/skills/` with a generated-by marker. Entries without the marker (user-authored, or symlinks from `npx skills add`) are never overwritten. Edit skills only in `.agents/skills/`.
 - **Hooks & Permissions:** `.claude/settings.json`
-  - Top-level `"hooks"` object with `"PreToolUse"` (`matcher: "Bash|Edit|Write|Read"`) and `"Stop"`.
+  - Top-level `"hooks"` object with `"PreToolUse"` (`matcher: "Bash|PowerShell|Edit|Write|Read"`) and `"Stop"`.
   - Commands invoke `"$CLAUDE_PROJECT_DIR/scripts/harness/guard-pretool.sh"` and `"$CLAUDE_PROJECT_DIR/scripts/harness/check-stop.sh"`.
   - **stdin JSON (`snake_case`):** `hook_event_name`, `cwd`, `tool_name`, `tool_input` (`command`, `file_path`), and for `Stop`: `stop_hook_active`.
   - **Blocking output:** Structured JSON `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"|"ask"|"allow", "permissionDecisionReason": "..."}}` (exit `0`), or `exit 2` with reason on `stderr`.
