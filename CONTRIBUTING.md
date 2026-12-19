@@ -8,7 +8,7 @@ Thanks for helping make **Harness Grill** sharper, simpler, and more reliable ac
 2. **Preserve SSOT + Thin Adapters:** Never duplicate instructions or policies across `.agents/`, `.claude/`, and `.codex/`. Update templates or `sync-adapters.sh` instead.
 3. **Preserve the Senior Reviewer invariant:** Every harness must retain a fresh-context, read-only `senior-reviewer` on the top reasoning tier.
 4. **Fewer agents, more skills:** New expertise goes into a project skill template (`templates/project-skills/`), not a new agent or role. A new subagent is justified only by isolation needs (separate context or stricter permissions).
-5. **Keep instructions lean:** Define each rule once and reference it elsewhere, give every skill a `description` that says when to use it ("Use when…"), and keep a fresh harness within the `instruction_budget` checked by `doctor`.
+5. **Keep instructions lean:** Define each rule once and reference it elsewhere, give every skill a `description` that says when to use it ("Use when…"), and keep a fresh harness within the `instruction_budget` checked by `doctor`. Write rules in plain sentences: templates must not shout (`IMPORTANT`, `MUST`, `NEVER`, `ALWAYS`, `CRITICAL`, `DO NOT`), which `doctor` reports as `instruction_style`.
 
 ## Commit & Pull Request Conventions
 

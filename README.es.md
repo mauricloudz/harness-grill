@@ -52,7 +52,7 @@ La entrevista se adapta automáticamente al idioma en que escribas y avanza **un
 
 1. **Fase 1 — Grill de Idea & Planificación (`grill-me`):** Entrevista secuencial sobre negocio, alcance MVP vs fases futuras, arquitectura/stack, restricciones críticas y riesgos. Genera `.harness/SPEC.md` y un backlog atómico `.harness/TASKS.json` y solicita tu aprobación.
 2. **Fase 2 — Grill del Arnés Agnóstico:** Elige las **skills de dominio** del proyecto para el modelo por defecto `solo` (**un agente, muchas skills y un revisor independiente**: `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`; los equipos de `3`, `4` o `6` roles quedan como opción heredada), preservando siempre un **Senior Reviewer en contexto fresco, solo lectura y modelo de máximo razonamiento** como único subagente, integración opcional de [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail), política `P0/P1/P2` con tope de ciclos antes de escalar, flujo Git y pirámide de QA.
-3. **Fase 3 — Auditoría, Declaración de Autonomía & Preparación del Ambiente:** Audita tu entorno local (`git`, runtimes, CLIs), negocia permisos explícitos, hooks `PreToolUse`/`Stop`, denylist de comandos destructivos/secretos y compuertas HITL en `.harness/AUTONOMY.md` + `.harness/autonomy.json`, materializa **SSOT + Thin Adapters**, corre `smoke-test.sh` y deja el repo listo para `T-001`.
+3. **Fase 3 — Auditoría, Declaración de Autonomía & Preparación del Ambiente:** Audita tu entorno local (`git`, runtimes, CLIs), negocia permisos explícitos, hooks `PreToolUse`/`Stop`, denylist de comandos destructivos/secretos y compuertas HITL en `.harness/AUTONOMY.md` + `.harness/autonomy.json`, pregunta si el agente debe iniciar solo el siguiente paquete de tareas (`--task-loop`) y si desarrollar primero en local (`--environments`), pregunta qué rutas deciden qué pasa (`--protect`), qué es lo peor que puede causar un bug (`--review-failure`) y si añadir el workflow de GitHub y los code owners (`--ci github`, `--codeowner`), materializa **SSOT + Thin Adapters**, corre `smoke-test.sh` y deja el repo listo para `T-001`.
 
 ---
 
@@ -60,9 +60,10 @@ La entrevista se adapta automáticamente al idioma en que escribas y avanza **un
 
 | Capa | Archivos | Para qué sirve |
 | :--- | :--- | :--- |
-| **Fuente única (se edita aquí)** | `AGENTS.md`, `.harness/` | Especificación, backlog, traspasos, permisos, skills de terceros fijadas y la definición del revisor |
-| **Skills del proyecto** | `.agents/skills/<nombre>/SKILL.md` | Ciclo de trabajo (`task-execution`, `senior-review`, `session-handoff`, `skillify`), conocimiento (`project-knowledge`, `glossary`, `design-system` opcional) y dominio (`frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`) |
-| **Adaptadores generados** | `CLAUDE.md`, `.claude/`, `.codex/`, `.agents/hooks.json` (y `.cursor/`, `.gemini/` con `--adapters all`) | Hooks, permisos y el subagente `senior-reviewer` para cada CLI. Claude Code solo lee skills en `.claude/skills/`, así que `sync-adapters.sh` copia ahí las de `.agents/skills/` |
+| **Fuente única (se edita aquí)** | `AGENTS.md`, `.harness/`, `REVIEW.md` | Especificación, backlog, traspasos, permisos, skills de terceros fijadas y la definición del revisor. `REVIEW.md` contiene las reglas del revisor propias del proyecto y nunca se sobrescribe |
+| **Skills del proyecto** | `.agents/skills/<nombre>/SKILL.md` | Ciclo de trabajo (`task-execution`, `senior-review`, `session-handoff`, `skillify`, `verify`), conocimiento (`project-knowledge`, `glossary`, `design-system` opcional) y dominio (`frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`). `verify` indica cómo ejecutar la app de verdad y mostrar evidencia antes de la revisión; es propia del proyecto |
+| **Adaptadores generados** | `CLAUDE.md`, `.claude/`, `.codex/`, `.agents/hooks.json` (y `.cursor/`, `.gemini/` con `--adapters all`) | Hooks, permisos y el subagente `senior-reviewer` para cada CLI. Claude Code solo lee skills en `.claude/skills/`, así que `sync-adapters.sh` copia ahí las de `.agents/skills/`. Los ajustes propios del proyecto para Claude Code van en `.harness/claude-settings.extra.json`, que se fusiona en cada sync |
+| **CI y code owners *(opcional)*** | `.github/workflows/harness-verify.yml`, `.github/CODEOWNERS` | `--ci github` ejecuta `verify.sh --full` en cada pull request; `--codeowner @org/equipo` asigna como dueño a quien revisa los archivos que deciden qué pasa. Un archivo existente nunca se modifica |
 | **Motor** | `scripts/harness/` | Núcleo en Python 3 sin dependencias, con wrappers `.sh`, `.cmd` y `.ps1` |
 
 Edita solo la fuente única y las skills en `.agents/skills/`; después ejecuta `bash scripts/harness/sync-adapters.sh`.
@@ -73,12 +74,49 @@ Edita solo la fuente única y las skills en `.agents/skills/`; después ejecuta 
 
 | Comando (`scripts/harness/`) | Qué hace |
 | :--- | :--- |
-| `doctor.sh [--model <id>]` | Informe de salud: archivos de la fuente única, adaptadores desincronizados y revisor en solo lectura. Incluye `instruction_budget` (palabras siempre cargadas frente al límite de `.harness/autonomy.json`, 800 por defecto), `third_party_skills` (las skills fijadas siguen igual que cuando se revisaron) y `harness_review` (cambió el modelo o pasaron más de 180 días desde la última revisión) |
+| `doctor.sh [--model <id>]` | Informe de salud: archivos de la fuente única, adaptadores desincronizados y revisor en solo lectura. Incluye `instruction_budget` (palabras siempre cargadas frente al límite de `.harness/autonomy.json`, 800 por defecto), `third_party_skills` (las skills fijadas siguen igual que cuando se revisaron), `harness_review` (cambió el modelo o pasaron más de 180 días desde la última revisión), `claude_permissions` (reglas allow demasiado amplias como `Bash(*)` o `Bash(git push *)`, y cualquier regla `Write(...)`) `instruction_style` (reglas en mayúsculas enfáticas como `IMPORTANT` o `MUST` fuera de bloques de código) y `runtime_scripts` (falta un wrapper del runtime como `next-task.sh`; ejecuta `upgrade`) |
+| `next-task.sh [--json] [--owner <rol>]` | Solo lectura. Devuelve el siguiente paquete de tareas: sus tareas, la rama sugerida (`branch`), `stack_on` (la rama sobre la que apilar cuando una dependencia sigue en `review`) y si alguna tarea requiere aprobación humana (HITL). `--owner` limita a un `owner_role`. Si nada es elegible, explica por qué; falla con un `TASKS.json` mal formado, una dependencia desconocida o un ciclo |
+| `validate-verdict.sh [--append-debt]` | Valida el veredicto JSON del revisor; avisa si hay más de cinco hallazgos `P2`. Con `--append-debt`, un `APPROVE` válido registra sus hallazgos `P2` una sola vez bajo `## From reviews` en `.harness/TECH_DEBT.md` |
 | `skill-lock.sh add\|verify\|list\|remove` | Fija cada skill de terceros revisada en `.harness/skills.lock.json` (origen, versión, fecha y hash del contenido) y detecta cambios posteriores |
 | `eval.sh start\|score\|clean` | Comparación A/B: crea dos copias de trabajo de git, con y sin una skill, y compara verificación, tamaño del cambio y veredictos del revisor en `.harness/evals/<id>/report.md`. La tarea la lanzas tú con el mismo prompt en ambas carpetas |
 | `mark-reviewed.sh --model <id>` | Registra el modelo y la fecha de la última revisión del harness en `.harness/harness.json` |
 
 Las skills crecen con el proyecto: la skill `skillify` convierte tus correcciones y los hallazgos de revisión repetidos en mejoras de una skill, mostrando el diff y pidiendo tu aprobación. Dos manuales de la meta-skill cubren el resto: [skill-vetting.md](./skills/harness-grill/references/skill-vetting.md) (revisar skills de terceros antes de instalarlas) y [harness-diet.md](./skills/harness-grill/references/harness-diet.md) (retirar instrucciones que los modelos nuevos ya no necesitan).
+
+---
+
+## Guardas, Autonomía y Verificación
+
+> Sin publicar: todo lo de esta sección está en `main`, pero no en la última etiqueta (v0.3.0).
+
+**La guarda falla cerrada.** Los lanzadores `.sh`/`.cmd`/`.ps1` buscan un Python 3 real (se descarta el stub `python3` de la Microsoft Store; `HARNESS_PYTHON` permite elegir uno). Si no hay ninguno, o la guarda termina con un código distinto de 0 o 2, la llamada a la herramienta se bloquea. `check-stop.sh` avisa y termina con 0 sin Python, para que un hook Stop roto no atrape al agente. La guarda también ve a través de `git -C <ruta>` y `git -c k=v`, y revisa los mensajes de commit pasados con `-F <archivo>`, `-F -`, `-m` repetido o un heredoc. Pide aprobación antes de editar los archivos de guardarraíles del harness (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), con herramientas de edición o escrituras de shell, y antes de comandos que descartan trabajo sin commitear: `git checkout -- <ruta>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
+
+**Los perfiles de autonomía cambian lo que Claude Code pregunta.** `bootstrap --autonomy <perfil>` escribe `permission_preset` en `.harness/autonomy.json` y `sync` lo traduce a `.claude/settings.json`:
+
+| Perfil | Permitido sin preguntar (Claude Code) | Push a ramas de tarea |
+| :--- | :--- | :--- |
+| `conservative` | Nada adicional | Pregunta |
+| `balanced` | Ediciones en el proyecto, git de solo lectura, `git add/commit/switch/checkout -b/restore --staged/mv`, scripts del harness y los comandos de verificación del stack detectado (tests, lint, typecheck, build) | Permitido |
+| `high-local` | `balanced` más `<pm> run *`, `git merge`, `git pull --ff-only`, `git stash push/list` y `gh pr create/edit/ready/view/status/checks/diff` | Permitido |
+
+Todos los perfiles preguntan antes de hacer push a `main`/`master`, tags u otras ramas, `gh pr merge`, instalar dependencias o tocar los archivos de guardarraíles, y deniegan leer o editar `.env*`, `*.pem` y `*.key`. Las ramas de tarea son las que empiezan con `feat/`, `fix/`, `chore/` o `docs/` (`push_task_branches`); `--branch-prefix tarea/` agrega más. Las listas allow existen solo para Claude Code; los demás CLIs reciben la guarda y la política de push. Pon los ajustes propios del proyecto para Claude en `.harness/claude-settings.extra.json`: se fusiona en `.claude/settings.json` en cada `sync`, y las reglas deny/ask y los hooks generados no se pueden quitar. Los proyectos creados antes de estas claves conservan `permission_preset: none` tras `upgrade`, que explica cómo activarlo. Detalles: [autonomy-profiles.md](./skills/harness-grill/references/autonomy-profiles.md).
+
+**La verificación no depende de que el agente se acuerde.**
+- **Hook Stop (Claude Code):** ejecuta `verify.sh --fast` cuando hubo cambios y bloquea mientras falle, hasta tres intentos; después permite detenerse con una advertencia. `--stop-verify off|cloud|always` (por defecto `cloud`: solo sesiones en la nube). Los demás CLIs no cambian.
+- **Rutas protegidas:** `--protect 'tests/acceptance/**'` (repetible) hace que editar los archivos que deciden qué pasa requiera aprobación humana.
+- **`REVIEW.md`:** reglas breves del revisor que son tuyas (`--review-failure` define qué significa fallar aquí). El revisor lo lee desde `main`, así que una rama no puede cambiar sus propias reglas de revisión, junto con un bloque `Review context` que escribe quien implementa, y reporta como máximo cinco hallazgos `P2`.
+- **Skill `verify`:** cómo ejecutar la app y mostrar evidencia; `task-execution` la exige en cambios que afectan comportamiento o interfaz.
+- **CI opcional:** `--ci github` y `--codeowner @org/equipo` (ver la tabla anterior). El resumen del bootstrap lista los pasos que solo una persona puede hacer en GitHub: proteger la rama por defecto, exigir el job `harness-verify`, exigir revisión de code owners e incluir a los administradores.
+
+**Flujo de trabajo: paquetes, siguiente tarea y bucle.**
+- **Paquetes de tareas:** las tareas de `.harness/TASKS.json` que comparten un `package` se entregan juntas en una rama y un PR, con código, pruebas y documentación en el mismo PR; una tarea sin `package` es su propio paquete. `pr` registra el PR en cada tarea del paquete. Estados: `pending`, `in_progress`, `review` (PR abierto, sin fusionar), `done`, `blocked`.
+- **`next-task.sh`:** el agente lo ejecuta en vez de preguntar qué sigue (ver la tabla anterior). Una dependencia en `review` cuenta como satisfecha y la nueva rama se apila sobre ella.
+- **Bucle de tareas:** `task_loop` en `.harness/autonomy.json` (`bootstrap --task-loop on|off`). Con `on` inicia el siguiente paquete sin preguntar y solo se detiene en compuertas HITL, decisiones de diseño o alcance, escalamientos de revisión o cuando nada es elegible; con `off` lo reporta y espera. Por defecto es `on` en `balanced` y `high-local`, y `off` en `conservative`. Si la clave no existe se asume `off`, así que los proyectos existentes siguen apagados hasta que la agregues.
+- **Ramas solo de documentación:** `verify.sh --full` imprime un `WARN:` (el código de salida no cambia) cuando una rama difiere de `main`/`master` solo en documentación. Se silencia con `docs_only_warning: "off"`.
+- **Cuando el diseño cambia a mitad de tarea:** el agente lista el flujo y espera tus correcciones, registra la decisión en `DECISIONS.md` y `SPEC.md`, y solo entonces rehace el código.
+- **Entornos:** `--environments local-first` agrega una línea a `AGENTS.md` y un ADR (los recursos de nube de pago requieren aprobación del dueño); `cloud` solo registra la elección como `environment_strategy`.
+
+Ver [review-protocol.md](./skills/harness-grill/references/review-protocol.md) y [phase-3-materialize.md](./skills/harness-grill/references/phase-3-materialize.md).
 
 ---
 
@@ -97,7 +135,12 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --autonomy balanced \
   --max-cycles 3 \
   --ponytail true \
-  --adapters all
+  --adapters all \
+  --stop-verify cloud \
+  --protect 'tests/acceptance/**' \
+  --review-failure "Totales incorrectos cobrados a un cliente" \
+  --ci github --codeowner @acme/platform \
+  --task-loop on --environments local-first
 
 # Diagnóstico y actualización no destructiva (preserva SPEC.md, TASKS.json y AUTONOMY.md; usa --update-skills para refrescar .agents/skills/)
 bash /ruta/a/tu-proyecto/scripts/harness/doctor.sh

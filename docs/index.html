@@ -80,7 +80,7 @@
             "name": "How does Harness Grill keep agents from breaking files or leaking secrets?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Phase 3 negotiates an explicit AUTONOMY.md contract and enforces it through multi-protocol PreToolUse and Stop shell hooks that block destructive commands, protect .env and private key files, prevent edits to committed SQL migrations, and pause at Human-in-the-Loop gates."
+              "text": "Phase 3 negotiates an explicit AUTONOMY.md contract and enforces it through multi-protocol PreToolUse and Stop shell hooks that block destructive commands, protect .env and private key files, prevent edits to committed SQL migrations, and pause at Human-in-the-Loop gates. The guard fails closed if Python is missing, and in Claude Code the autonomy profile also generates the permission allow list."
             }
           },
           {
@@ -231,7 +231,7 @@
               <tr>
                 <th scope="row">Claude Code</th>
                 <td><code>CLAUDE.md</code>, <code>.claude/settings.json</code>, <code>.claude/agents/*.md</code></td>
-                <td><code>@AGENTS.md</code> pointer, secret denylist, structured <code>permissionDecision</code>, read-only <code>opus</code> reviewer</td>
+                <td><code>@AGENTS.md</code> pointer, secret denylist, permissions that follow the autonomy profile, read-only <code>opus</code> reviewer</td>
               </tr>
               <tr>
                 <th scope="row">OpenAI Codex</th>
@@ -280,7 +280,7 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
             <h3>Project Skills</h3>
             <p class="meta">Lifecycle, knowledge &amp; domain</p>
             <ul>
-              <li><code>task-execution</code>, <code>skillify</code>, <code>session-handoff</code></li>
+              <li><code>task-execution</code>, <code>skillify</code>, <code>session-handoff</code>, <code>verify</code></li>
               <li><code>project-knowledge</code>, <code>glossary</code>, <code>design-system</code></li>
               <li><code>frontend-ui</code>, <code>backend-db</code>, <code>ai-integrations</code>, <code>e2e-verify</code></li>
             </ul>
@@ -319,6 +319,16 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
               <code>scripts/harness/guard-pretool.sh</code> and <code>scripts/harness/check-stop.sh</code> speak all three
               protocols natively and read the exact same <code>.harness/autonomy.json</code> ruleset. Run
               <code>scripts/harness/smoke-test.sh</code> anytime to verify every protocol deterministically.
+            </p>
+          </details>
+          <details name="faq">
+            <summary>How are checks enforced without relying on the agent?</summary>
+            <p>
+              In Claude Code the Stop hook runs <code>verify.sh --fast</code> when files changed and blocks while it fails
+              (three tries, <code>--stop-verify off|cloud|always</code>). <code>--protect</code> paths and <code>REVIEW.md</code>
+              need human approval to edit, and the reviewer reads <code>REVIEW.md</code> from <code>main</code>. Optional
+              <code>--ci github</code> and <code>--codeowner</code> add a pull request workflow and code owners. Tasks can be grouped into packages (one branch and PR each); <code>next-task.sh</code> picks the next one and, with <code>task_loop</code>, the agent starts it without asking. These features
+              are on <code>main</code> but not yet in a tagged release.
             </p>
           </details>
           <details name="faq">

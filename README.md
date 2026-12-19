@@ -80,6 +80,8 @@ flowchart LR
 ### Phase 3 — Environment Audit, Autonomy Declaration & Materialization
 - Audits the local environment (`git`, runtimes, `jq`, `gh`, installed agent CLIs, detected stack).
 - Presents an explicit **Autonomy & Guardrails Contract** (`conservative`, `balanced`, or `high-local`) and writes your approved rules into `.harness/AUTONOMY.md` + `.harness/autonomy.json`.
+- Asks whether the agent should start the next task package by itself (`--task-loop`) and whether to develop local-first (`--environments`).
+- Asks which paths decide what passes (`--protect`), the worst thing a bug can cause (`--review-failure`), and whether to add the GitHub workflow and code owners (`--ci github`, `--codeowner`).
 - Materializes the SSOT + Thin Adapters structure and runs deterministic smoke tests before handing off directly to **`T-001`**.
 
 ---
@@ -88,14 +90,15 @@ flowchart LR
 
 | Layer | Files | Purpose |
 | :--- | :--- | :--- |
-| **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md`, `.harness/{TASKS,autonomy,harness}.json`, `.harness/skills.lock.json`, `.harness/roles/06-senior-reviewer.md` | Single source of truth for specs, backlog, handoffs, permissions, pinned third-party skills, and the reviewer definition |
-| **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`), knowledge (`project-knowledge`, `glossary`, optional `design-system`), and optional domain skills (+ optional `ponytail`) |
+| **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md`, `.harness/{TASKS,autonomy,harness}.json`, `.harness/skills.lock.json`, `.harness/roles/06-senior-reviewer.md`, `REVIEW.md` | Single source of truth for specs, backlog, handoffs, permissions, pinned third-party skills, and the reviewer definition. `REVIEW.md` holds project-owned reviewer rules and is never overwritten |
+| **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`, `verify`), knowledge (`project-knowledge`, `glossary`, optional `design-system`), and optional domain skills (+ optional `ponytail`). `verify` says how to run the app for real and show evidence before review; it is project-owned |
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
-| **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/` (mirror) | `@AGENTS.md` pointer, secret denylist, hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`) |
+| **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/` (mirror) | `@AGENTS.md` pointer, `permissions` (secret denylist, ask rules, and an allow list that follows the autonomy profile), hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`). Project-specific settings go in `.harness/claude-settings.extra.json`, merged on every sync |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
 | **Cursor *(optional)*** | `.cursor/rules/00-harness.mdc`, `.cursor/rules/role-*.mdc` | Always-on SSOT pointer + glob-scoped role rules (`--adapters all`) |
 | **Gemini CLI *(optional)*** | `GEMINI.md`, `.gemini/settings.json`, `.gemini/agents/*.md` | `@AGENTS.md` pointer, hooks, and `read_only: true` reviewer (`--adapters all`) |
-| **Cross-Platform Engine** | `scripts/harness/{harness.py,harness.cmd,harness.ps1,*.sh}` | Zero-dependency Python 3 core + Unix `.sh` & Windows `.cmd`/`.ps1` wrappers (`guard`, `stop`, `verify`, `sync`, `validate-verdict`, `doctor`, `skill-lock`, `eval`, `mark-reviewed`, `upgrade`, `smoke-test`) |
+| **CI & code owners *(optional)*** | `.github/workflows/harness-verify.yml`, `.github/CODEOWNERS` | `--ci github` runs `verify.sh --full` on every pull request; `--codeowner @org/team` owns the files that decide what passes. Existing files are never modified |
+| **Cross-Platform Engine** | `scripts/harness/{harness.py,harness.cmd,harness.ps1,*.sh}` | Zero-dependency Python 3 core + Unix `.sh` & Windows `.cmd`/`.ps1` wrappers (`guard`, `stop`, `verify`, `sync`, `validate-verdict`, `next-task`, `doctor`, `skill-lock`, `eval`, `mark-reviewed`, `upgrade`, `smoke-test`) |
 
 ---
 
@@ -105,13 +108,50 @@ The generated project ships commands to keep instructions lean and skills trustw
 
 | Command (`scripts/harness/`) | What it does |
 | :--- | :--- |
-| `doctor.sh [--model <id>]` | Health report: SSOT files, adapter drift, reviewer read-only invariant, plus `instruction_budget` (always-loaded words vs. the limit in `.harness/autonomy.json`, default 800), `third_party_skills` (locked skills still match what was vetted), and `harness_review` (model changed or last review older than 180 days) |
+| `doctor.sh [--model <id>]` | Health report: SSOT files, adapter drift, reviewer read-only invariant, plus `instruction_budget` (always-loaded words vs. the limit in `.harness/autonomy.json`, default 800), `third_party_skills` (locked skills still match what was vetted), `harness_review` (model changed or last review older than 180 days), `claude_permissions` (over-broad allow rules such as `Bash(*)` or `Bash(git push *)`, and any `Write(...)` rule), `instruction_style` (shouted rules like `IMPORTANT` or `MUST` outside code), and `runtime_scripts` (a runtime wrapper such as `next-task.sh` is missing; run `upgrade`) |
+| `next-task.sh [--json] [--owner <role>]` | Read-only. Returns the next task package to work on: its tasks, the suggested `branch`, `stack_on` (the branch to build on when a dependency is still in `review`), and whether a task needs human approval (HITL). `--owner` limits it to one `owner_role`. If nothing is eligible it says why; it fails on a malformed `TASKS.json`, an unknown dependency or a cycle |
+| `validate-verdict.sh [--append-debt]` | Validates the reviewer's JSON verdict; warns above five `P2` findings. With `--append-debt`, a valid `APPROVE` logs its `P2` findings once under `## From reviews` in `.harness/TECH_DEBT.md` |
 | `skill-lock.sh add\|verify\|list\|remove` | Pins each vetted third-party skill in `.harness/skills.lock.json` (source, ref, date, content hash) and detects later changes |
 | `eval.sh start\|score\|clean` | A/B test: creates two git worktrees (with and without a skill), then compares verification, change size, and review verdicts into `.harness/evals/<id>/report.md`. You run the same prompt in both folders |
 | `mark-reviewed.sh --model <id>` | Records the model and date of the last harness review in `.harness/harness.json` |
 | `sync-adapters.sh` | Regenerates every CLI adapter (and the `.claude/skills/` mirror) from the SSOT |
 
 Skills grow with the project: the `skillify` skill turns your corrections and repeated review findings into skill updates, with a diff and your approval. The meta-skill's manuals cover the rest: [skill-vetting.md](./skills/harness-grill/references/skill-vetting.md) (inspect third-party skills before installing) and [harness-diet.md](./skills/harness-grill/references/harness-diet.md) (prune instructions newer models no longer need).
+
+---
+
+## Guardrails, Autonomy & Verification
+
+> Unreleased: everything in this section is on `main` but not in the latest tag (v0.3.0).
+
+**The guard fails closed.** The `.sh`/`.cmd`/`.ps1` launchers probe for a real Python 3 (the Windows Store `python3` stub is skipped; set `HARNESS_PYTHON` to pick one). If none is found, or the guard exits with anything other than 0 or 2, the tool call is blocked. `check-stop.sh` warns and exits 0 without Python, so a broken Stop hook cannot trap the agent. The guard also sees through `git -C <path>` and `git -c k=v`, and checks commit messages passed with `-F <file>`, `-F -`, repeated `-m` or a heredoc. It asks before edits to the harness guardrail files (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), by edit tools or shell writes, and before commands that discard uncommitted work: `git checkout -- <path>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
+
+**Autonomy profiles change what Claude Code asks.** `bootstrap --autonomy <profile>` writes `permission_preset` to `.harness/autonomy.json`, and `sync` renders it into `.claude/settings.json`:
+
+| Profile | Allowed without a prompt (Claude Code) | Pushes to task branches |
+| :--- | :--- | :--- |
+| `conservative` | Nothing extra | Ask |
+| `balanced` | Edits in the project, read-only git, `git add/commit/switch/checkout -b/restore --staged/mv`, harness scripts, and the detected stack's check commands (tests, lint, typecheck, build) | Allowed |
+| `high-local` | `balanced` plus `<pm> run *`, `git merge`, `git pull --ff-only`, `git stash push/list`, and `gh pr create/edit/ready/view/status/checks/diff` | Allowed |
+
+Every profile asks for pushes to `main`/`master`, tags and other branches, `gh pr merge`, dependency installs and the guardrail files, and denies reads and edits of `.env*`, `*.pem` and `*.key`. Task branches are those starting with `feat/`, `fix/`, `chore/` or `docs/` (`push_task_branches`); `--branch-prefix tarea/` adds more. The allow lists exist only for Claude Code; the other CLIs get the guard and the push policy. Put project-specific Claude settings in `.harness/claude-settings.extra.json`: it is deep-merged into `.claude/settings.json` on every `sync`, and generated deny/ask rules and hooks cannot be removed. Projects bootstrapped before these keys keep `permission_preset: none` after `upgrade`, which prints how to opt in. Details: [autonomy-profiles.md](./skills/harness-grill/references/autonomy-profiles.md).
+
+**Verification does not depend on the agent remembering.**
+- **Stop hook (Claude Code):** runs `verify.sh --fast` when files changed and blocks while it fails, up to three tries, then allows the stop with a warning. `--stop-verify off|cloud|always` (default `cloud`: cloud sessions only). Other CLIs are unaffected.
+- **Protected paths:** `--protect 'tests/acceptance/**'` (repeatable) makes edits to files that decide what passes need human approval.
+- **`REVIEW.md`:** short reviewer rules you own (`--review-failure` sets what failure means here). The reviewer reads it from `main`, so a branch cannot change its own review rules, plus a `Review context` block the implementer writes, and reports at most five `P2` findings.
+- **`verify` skill:** how to run the app and show evidence; `task-execution` requires it for changes that affect behavior or UI.
+- **Opt-in CI:** `--ci github` and `--codeowner @org/team` (see the table above). The bootstrap summary lists the steps only a human can do in GitHub: protect the default branch, require the `harness-verify` job, require code-owner review, and include administrators.
+
+**Workflow: packages, next task and loop.**
+- **Task packages:** tasks in `.harness/TASKS.json` that share a `package` ship together on one branch and one PR, with code, tests and docs in the same PR; a task without `package` is its own package. `pr` records the PR on every task of the package. Statuses: `pending`, `in_progress`, `review` (PR open, not merged), `done`, `blocked`.
+- **`next-task.sh`:** the agent runs it instead of asking what is next (see the table above). A dependency in `review` counts as satisfied and the new branch stacks on it.
+- **Task loop:** `task_loop` in `.harness/autonomy.json` (`bootstrap --task-loop on|off`). `on` starts the next package without asking and stops only for HITL gates, design or scope decisions, review escalations or when nothing is eligible; `off` reports it and waits. The default is `on` for `balanced` and `high-local`, `off` for `conservative`. A missing key means `off`, so existing projects stay off until you add it.
+- **Documentation-only branches:** `verify.sh --full` prints a `WARN:` (exit code unchanged) when a branch differs from `main`/`master` only in documentation. Silence it with `docs_only_warning: "off"`.
+- **When the design changes mid-task:** the agent lists the flow and waits for your corrections, records the decision in `DECISIONS.md` and `SPEC.md`, and only then redoes the code.
+- **Environments:** `--environments local-first` adds a line to `AGENTS.md` and an ADR (paid cloud resources need the owner's approval); `cloud` only records the choice as `environment_strategy`.
+
+See [review-protocol.md](./skills/harness-grill/references/review-protocol.md) and [phase-3-materialize.md](./skills/harness-grill/references/phase-3-materialize.md).
 
 ---
 
@@ -124,7 +164,11 @@ All commands run natively on **macOS**, **Linux**, and **Windows (PowerShell / C
 bash skills/harness-grill/scripts/audit-env.sh /path/to/your-project
 bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --target /path/to/your-project --project my-app --topology solo --skills all \
-  --autonomy balanced --max-cycles 3 --ponytail true --adapters all
+  --autonomy balanced --max-cycles 3 --ponytail true --adapters all \
+  --stop-verify cloud --protect 'tests/acceptance/**' \
+  --review-failure "Wrong totals charged to a customer" \
+  --ci github --codeowner @acme/platform \
+  --task-loop on --environments local-first
 
 cd /path/to/your-project
 bash scripts/harness/doctor.sh
@@ -167,7 +211,7 @@ bash skills/harness-grill/scripts/smoke-test.sh --self-test
 .\skills\harness-grill\scripts\harness.ps1 smoke-test --self-test
 ```
 
-This bootstraps temporary sandboxes for the `solo` model and the legacy `3`, `4`, and `6` role topologies (including optional **Cursor** and **Gemini CLI** adapters) and verifies `sync` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex/Gemini `PreToolUse` & `Stop` protocols (Unix + PowerShell guardrails), `validate-verdict`, `doctor` drift detection, non-destructive `upgrade`, immutable migration guards, and multi-tenant RLS checks.
+This bootstraps temporary sandboxes for the `solo` model and the legacy `3`, `4`, and `6` role topologies (including optional **Cursor** and **Gemini CLI** adapters) and verifies `sync` idempotency, JSON/TOML validity, Senior Reviewer read-only enforcement, Antigravity/Claude/Codex/Gemini `PreToolUse` & `Stop` protocols (Unix + PowerShell guardrails), `validate-verdict`, `doctor` drift detection, guard fail-closed behavior, autonomy permission presets, non-destructive `upgrade`, immutable migration guards, and multi-tenant RLS checks.
 
 ---
 
