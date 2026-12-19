@@ -4685,8 +4685,11 @@ def run_workflow_selftests(tmp_base: Path) -> None:
 
     # 5. next-task.sh wrapper is a runtime file, upgraded and allowed in Claude settings
     wrapper = proj / "scripts" / "harness" / "next-task.sh"
-    if not wrapper.is_file() or run_capture(["bash", "-n", str(wrapper)]).returncode != 0:
-        fail("next-task.sh must be copied into projects and pass bash -n")
+    if not wrapper.is_file():
+        fail("next-task.sh must be copied into projects")
+    # Same guard as verify: on Windows `bash` may be the WSL stub, which cannot read a Windows path.
+    if not is_windows() and shutil.which("bash") and run_capture(["bash", "-n", str(wrapper)]).returncode != 0:
+        fail("next-task.sh must pass bash -n")
     if "next-task.sh" not in RUNTIME_FILES:
         fail("next-task.sh must be in the runtime file list")
     allow = json.loads((proj / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
