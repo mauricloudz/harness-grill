@@ -52,6 +52,30 @@ DEFAULT_TASK_BRANCH_PREFIXES = ("feat/", "fix/", "chore/", "docs/")
 CLAUDE_EXTRA_SETTINGS_REL = ".harness/claude-settings.extra.json"
 STOP_VERIFY_MODES = ("off", "cloud", "always")
 STOP_VERIFY_TRIES_REL = ".harness/.cache/stop-verify.tries"
+TASK_LOOP_MODES = ("off", "on")
+DOCS_ONLY_WARNING_MODES = ("warn", "off")
+ENVIRONMENT_STRATEGIES = ("local-first", "cloud")
+TASK_STATUSES = ("pending", "in_progress", "review", "done", "blocked")
+DOCS_ONLY_MESSAGE = (
+    "this branch only changes documentation. Ship documentation in the same PR as the code it describes, "
+    "unless this task is documentation by design."
+)
+RUNTIME_FILES = (
+    "harness.py",
+    "harness.cmd",
+    "harness.ps1",
+    "guard-pretool.sh",
+    "verify.sh",
+    "check-stop.sh",
+    "sync-adapters.sh",
+    "validate-verdict.sh",
+    "next-task.sh",
+    "doctor.sh",
+    "skill-lock.sh",
+    "eval.sh",
+    "mark-reviewed.sh",
+    "smoke-test.sh",
+)
 STOP_VERIFY_MAX_TRIES = 3
 DEFAULT_REVIEW_FAILURE = (
     'TODO: describe the worst thing a bug can cause here (for example "someone sees another user\'s data")'
@@ -69,6 +93,8 @@ DEFAULT_POLICY: dict[str, Any] = {
     "permission_preset": "none",
     "push_task_branches": "ask",
     "task_branch_prefixes": list(DEFAULT_TASK_BRANCH_PREFIXES),
+    "task_loop": "off",
+    "docs_only_warning": "warn",
     "adapters": list(DEFAULT_ADAPTERS),
     "deny_command_patterns": [
         r"(^|[;&|\s])rm\s+-[a-zA-Z]*r[a-zA-Z]*f\s+(/|~|/\*|\.git)(\s|$)",
@@ -479,7 +505,7 @@ def build_claude_permissions(root: Path, policy: dict[str, Any]) -> dict[str, An
         for sub in ("status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "fetch"):
             allow += with_args(f"git {sub}")
         allow += [f"Bash(git {c} *)" for c in ("add", "commit", "switch", "checkout -b", "restore --staged", "mv")]
-        for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters"):
+        for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters", "next-task"):
             allow += with_args(f"bash scripts/harness/{script}.sh")
         allow += detect_stack_allow_rules(root, preset)
         if str(policy.get("push_task_branches")) == "allow":
@@ -1678,6 +1704,44 @@ def cmd_stop(args: argparse.Namespace) -> int:
 # Subcommand: verify (Stack-adaptive deterministic sensor)
 # ---------------------------------------------------------------------------
 
+def is_documentation_path(rel: str) -> bool:
+    rel = rel.replace("\\", "/")
+    if rel.startswith("./"):
+        rel = rel[2:]
+    return rel.lower().endswith((".md", ".mdx", ".txt")) or rel.startswith(("docs/", ".harness/"))
+
+
+def docs_only_branch(root: Path) -> bool:
+    """True when the current branch differs from main/master only in documentation files.
+    Silent (False) outside a git repo, on the base branch, in detached HEAD, or when no base branch exists."""
+    def git(*a: str) -> subprocess.CompletedProcess[str]:
+        return run_capture(["git", "-C", str(root), *a])
+
+    if git("rev-parse", "--is-inside-work-tree").returncode != 0:
+        return False
+    head = git("rev-parse", "--abbrev-ref", "HEAD")
+    current = head.stdout.strip() if head.returncode == 0 else ""
+    if not current or current == "HEAD":
+        return False
+    base = ""
+    for cand in ("main", "master"):
+        if git("rev-parse", "--verify", "--quiet", f"refs/heads/{cand}").returncode == 0:
+            base = cand
+            break
+    if not base or current == base:
+        return False
+    changed: set[str] = set()
+    for cmd in (("diff", "--name-only", f"{base}...HEAD"), ("diff", "--name-only", "HEAD"),
+                ("ls-files", "--others", "--exclude-standard")):
+        res = git(*cmd)
+        if res.returncode != 0:
+            if cmd[0] == "diff" and cmd[2] != "HEAD":
+                return False
+            continue
+        changed.update(line.strip() for line in res.stdout.splitlines() if line.strip())
+    return bool(changed) and all(is_documentation_path(f) for f in changed)
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     mode = "full" if args.full else "fast"
     root = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -1801,6 +1865,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
             cargo_bin = shutil.which("cargo")
             run_check("cargo check", [cargo_bin, "check"])
             run_check("cargo test", [cargo_bin, "test"])
+
+    if mode == "full" and str(load_policy(root).get("docs_only_warning") or "warn") == "warn" and docs_only_branch(root):
+        print(f"WARN: {DOCS_ONLY_MESSAGE}")
 
     if failures > 0:
         sys.stderr.write(f"\nVerification failed with {failures} error(s).\n")
@@ -1996,6 +2063,195 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
         debt_root = Path(args.target).resolve() if getattr(args, "target", "") else resolve_repo_root()
         added = append_review_debt(debt_root, str(task_id), findings)
         print(f"Appended {added} new P2 finding(s) to .harness/TECH_DEBT.md")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: next-task (read-only: which package of tasks to work on next)
+# ---------------------------------------------------------------------------
+
+def task_branch_prefix(policy: dict[str, Any]) -> str:
+    """Prefix for suggested task branches: the project's own (first non-default) prefix, else the first one."""
+    prefixes = effective_branch_prefixes(policy)
+    for prefix in prefixes:
+        if prefix not in DEFAULT_TASK_BRANCH_PREFIXES:
+            return prefix
+    return prefixes[0] if prefixes else DEFAULT_TASK_BRANCH_PREFIXES[0]
+
+
+def load_task_graph(root: Path) -> list[dict[str, Any]]:
+    """Read and validate .harness/TASKS.json. Raises ValueError with a message fit for stderr."""
+    path = root / ".harness" / "TASKS.json"
+    if not path.is_file():
+        raise ValueError(f"{path} not found (run bootstrap first)")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot parse {path}: {exc}") from exc
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+        raise ValueError(f"{path}: \"tasks\" must be a list of objects")
+    ids: set[str] = set()
+    for t in tasks:
+        tid = t.get("id")
+        if not isinstance(tid, str) or not tid:
+            raise ValueError(f"{path}: every task needs a string \"id\"")
+        if tid in ids:
+            raise ValueError(f"{path}: duplicate task id {tid}")
+        ids.add(tid)
+        deps = t.get("depends_on", [])
+        if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+            raise ValueError(f"{path}: {tid}.depends_on must be a list of task ids")
+        pkg = t.get("package")
+        if pkg is not None and (not isinstance(pkg, str) or not pkg.strip()):
+            raise ValueError(f"{path}: {tid}.package must be a non-empty string")
+        status = t.get("status", "pending")
+        if not isinstance(status, str):
+            raise ValueError(f"{path}: {tid}.status must be a string")
+    for t in tasks:
+        for dep in t.get("depends_on", []):
+            if dep not in ids:
+                raise ValueError(f"{path}: {t['id']} depends on unknown task {dep}")
+    # Dependency cycles (depth-first, iterative)
+    by_id = {t["id"]: t for t in tasks}
+    state: dict[str, int] = {}
+    for start in by_id:
+        if state.get(start):
+            continue
+        stack: list[tuple[str, int]] = [(start, 0)]
+        trail: list[str] = []
+        while stack:
+            node, idx = stack.pop()
+            if idx == 0:
+                state[node] = 1
+                trail.append(node)
+            deps = by_id[node].get("depends_on", [])
+            if idx < len(deps):
+                stack.append((node, idx + 1))
+                nxt = deps[idx]
+                if state.get(nxt) == 1:
+                    cycle = trail[trail.index(nxt):] + [nxt]
+                    raise ValueError(f"{path}: dependency cycle: {' -> '.join(cycle)}")
+                if not state.get(nxt):
+                    stack.append((nxt, 0))
+            else:
+                state[node] = 2
+                trail.pop()
+    return tasks
+
+
+def cmd_next_task(args: argparse.Namespace) -> int:
+    root = Path(args.target).resolve() if args.target else resolve_repo_root()
+    try:
+        tasks = load_task_graph(root)
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+    policy = load_policy(root)
+    loop = str(policy.get("task_loop") or "off")
+    if loop not in TASK_LOOP_MODES:
+        loop = "off"
+    prefix = task_branch_prefix(policy)
+    owner = str(getattr(args, "owner", "") or "")
+
+    by_id = {t["id"]: t for t in tasks}
+
+    def status_of(t: dict[str, Any]) -> str:
+        return str(t.get("status") or "pending")
+
+    def pkg_of(t: dict[str, Any]) -> str | None:
+        raw = t.get("package")
+        return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+    def members(t: dict[str, Any]) -> list[dict[str, Any]]:
+        pkg = pkg_of(t)
+        return [t] if pkg is None else [x for x in tasks if pkg_of(x) == pkg]
+
+    def branch_of(t: dict[str, Any]) -> str:
+        return prefix + members(t)[0]["id"]
+
+    def external_deps(group: list[dict[str, Any]]) -> list[str]:
+        inside = {x["id"] for x in group}
+        out: list[str] = []
+        for x in group:
+            for dep in x.get("depends_on", []):
+                if dep not in inside and dep not in out:
+                    out.append(dep)
+        return out
+
+    def result(group: list[dict[str, Any]], resume: bool) -> dict[str, Any]:
+        pending_group = [x for x in group if status_of(x) != "done"]
+        stack_ids = [d for d in external_deps(group) if status_of(by_id[d]) == "review"]
+        hitl = [x["id"] for x in pending_group if x.get("hitl_required")]
+        notes: list[str] = []
+        stack_on = branch_of(by_id[stack_ids[0]]) if stack_ids else None
+        if len({branch_of(by_id[d]) for d in stack_ids}) > 1:
+            notes.append("depends on several unmerged packages; merge one of them first or stack on the first")
+        return {
+            "package": pkg_of(group[0]),
+            "resume": resume,
+            "tasks": [{"id": x["id"], "title": x.get("title", ""), "status": status_of(x)} for x in pending_group],
+            "branch": branch_of(group[0]),
+            "stack_on": stack_on,
+            "hitl_required": bool(hitl),
+            "hitl_tasks": hitl,
+            "loop": loop,
+            "notes": notes,
+        }
+
+    def pick() -> dict[str, Any] | None:
+        for t in tasks:
+            if status_of(t) == "in_progress" and (not owner or t.get("owner_role") == owner):
+                return result(members(t), True)
+        for t in tasks:
+            if status_of(t) != "pending" or (owner and t.get("owner_role") != owner):
+                continue
+            group = members(t)
+            if all(status_of(by_id[d]) in ("done", "review") for d in external_deps(group)):
+                return result(group, False)
+        return None
+
+    picked = pick()
+    if picked is None:
+        pending = [t for t in tasks if status_of(t) == "pending"]
+        waiting = [t for t in tasks if status_of(t) in ("review", "in_progress")]
+        blocked_status = [t for t in tasks if status_of(t) == "blocked"]
+        if not pending and not waiting and not blocked_status:
+            code, reason = "all_done", "all tasks are done"
+        elif not pending and not blocked_status and waiting:
+            code = "in_review"
+            reason = "nothing left to start; waiting for review or merge of: " + ", ".join(t["id"] for t in waiting)
+        else:
+            code = "blocked"
+            parts = []
+            for t in pending:
+                unmet = [d for d in external_deps(members(t)) if status_of(by_id[d]) not in ("done", "review")]
+                if unmet and (not owner or t.get("owner_role") == owner):
+                    parts.append(f"{t['id']} waits on {', '.join(unmet)}")
+            parts += [f"{t['id']} is marked blocked" for t in blocked_status if not owner or t.get("owner_role") == owner]
+            if owner and not parts:
+                parts = [f"no pending task is owned by {owner}"]
+            reason = "; ".join(parts) or "nothing can start"
+        picked = {"package": None, "resume": False, "tasks": [], "branch": None, "stack_on": None,
+                  "hitl_required": False, "hitl_tasks": [], "loop": loop, "notes": [], "code": code, "reason": reason}
+    if args.json:
+        print(json.dumps(picked, indent=2, ensure_ascii=False))
+        return 0
+    if not picked["tasks"]:
+        print(f"No eligible task: {picked['reason']}.")
+        return 0
+    label = f"package {picked['package']}" if picked["package"] else "single task"
+    print(f"{'Resume' if picked['resume'] else 'Next'}: {label}")
+    for t in picked["tasks"]:
+        print(f"  {t['id']} [{t['status']}] {t['title']}")
+    print(f"Branch: {picked['branch']}")
+    if picked["stack_on"]:
+        print(f"Stack on: {picked['stack_on']} (its tasks are in review, not merged); say so in the PR description")
+    if picked["hitl_required"]:
+        print(f"HITL required: {', '.join(picked['hitl_tasks'])} (ask before starting)")
+    print(f"Task loop: {picked['loop']}")
+    for note in picked["notes"]:
+        print(f"Note: {note}")
     return 0
 
 
@@ -2603,6 +2859,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         record("PASS", "runtime_engine", "Cross-platform scripts/harness/harness.py present")
 
+    missing_wrappers = [n for n in RUNTIME_FILES if n.endswith(".sh") and not (root / "scripts" / "harness" / n).is_file()]
+    if missing_wrappers and core_py.is_file():
+        record("WARN", "runtime_scripts", f"Missing runtime wrapper(s): {', '.join(missing_wrappers)} (run upgrade-harness)")
+
     if not is_windows():
         non_exec = [
             str(p.relative_to(root))
@@ -2717,21 +2977,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def copy_runtime_files(src_scripts: Path, dst_scripts: Path) -> list[str]:
     dst_scripts.mkdir(parents=True, exist_ok=True)
-    runtime_files = [
-        "harness.py",
-        "harness.cmd",
-        "harness.ps1",
-        "guard-pretool.sh",
-        "verify.sh",
-        "check-stop.sh",
-        "sync-adapters.sh",
-        "validate-verdict.sh",
-        "doctor.sh",
-        "skill-lock.sh",
-        "eval.sh",
-        "mark-reviewed.sh",
-        "smoke-test.sh",
-    ]
+    runtime_files = list(RUNTIME_FILES)
     copied: list[str] = []
     for name in runtime_files:
         src = src_scripts / name
@@ -2831,6 +3077,27 @@ def push_gate_line(push_task_branches: str, prefixes: list[str]) -> str:
     return "Running `git push` to remote repositories or deploying to staging/production."
 
 
+def task_loop_line(mode: str) -> str:
+    if mode == "on":
+        return ("- After a task, starting the next package from `scripts/harness/next-task.sh` without asking "
+                "(`task_loop: on`); it still stops at HITL gates, design decisions and review escalations.")
+    return "- After a task, report the next package and wait for approval (`task_loop: off`)."
+
+
+ENVIRONMENT_LOCAL_FIRST_LINE = (
+    "- **Environments:** local first. Use local emulators and test data; paid cloud "
+    "resources need the owner's approval, because they cost money."
+)
+ENVIRONMENT_LOCAL_FIRST_ADR = (
+    "\n## ADR-002 — Local-first environments ({{DATE}})\n"
+    "- **Status:** Accepted\n"
+    "- **Context:** Cloud resources cost money, and the owner wants to see the product work before paying for infrastructure.\n"
+    "- **Decision:** Develop and test against local emulators and test data (`environment_strategy: local-first`); "
+    "no paid cloud resource is created or used until the final stage, and then only with the owner's approval.\n"
+    "- **Consequences:** Cloud setup, deployment and billing become explicit tasks near the end of the backlog.\n"
+)
+
+
 def parse_protect_arg(raw_groups: list[str] | None) -> list[str]:
     """Parse --protect: repeatable and/or comma-separated gitignore-style globs, kept in order without duplicates."""
     globs: list[str] = []
@@ -2918,6 +3185,14 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     if codeowner and re.search(r"\s", codeowner):
         sys.stderr.write("Error: --codeowner takes one handle or team (for example @acme/platform)\n")
         return 1
+    task_loop = str(getattr(args, "task_loop", "") or ("off" if args.autonomy == "conservative" else "on")).lower()
+    if task_loop not in TASK_LOOP_MODES:
+        sys.stderr.write(f"Error: --task-loop must be on or off (got {task_loop!r})\n")
+        return 1
+    environments = str(getattr(args, "environments", "") or "").lower()
+    if environments and environments not in ENVIRONMENT_STRATEGIES:
+        sys.stderr.write(f"Error: --environments must be local-first or cloud (got {environments!r})\n")
+        return 1
     protected = parse_protect_arg(getattr(args, "protect", None))
     review_failure = " ".join(str(getattr(args, "review_failure", "") or "").split()) or DEFAULT_REVIEW_FAILURE
 
@@ -2963,6 +3238,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         "{{TASK_BRANCH_PREFIXES_JSON}}": json.dumps(branch_prefixes),
         "{{PUSH_ALLOW_LINE}}": push_allow_line(push_task_branches, branch_prefixes),
         "{{PUSH_GATE_LINE}}": push_gate_line(push_task_branches, branch_prefixes),
+        "{{TASK_LOOP}}": task_loop,
+        "{{TASK_LOOP_LINE}}": task_loop_line(task_loop),
+        "{{ENVIRONMENT_STRATEGY_LINE}}": f'  "environment_strategy": "{environments}",' if environments else "",
+        "{{ENVIRONMENT_LINE}}": ENVIRONMENT_LOCAL_FIRST_LINE if environments == "local-first" else "",
+        "{{ENVIRONMENT_ADR}}": ENVIRONMENT_LOCAL_FIRST_ADR.replace("{{DATE}}", today) if environments == "local-first" else "",
     }
     replacements.update(topology_replacements(args.topology, domain_skills))
 
@@ -2973,6 +3253,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             return
         content = (templates_dir / src_rel).read_text(encoding="utf-8")
         for k, v in replacements.items():
+            if not v:  # optional line placeholder: drop the whole line, not just leave it blank
+                content = content.replace(k + "\n", "")
             content = content.replace(k, v)
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8", newline="\n")
@@ -3053,6 +3335,9 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     print(f"  Autonomy:  {args.autonomy} (policy: .harness/AUTONOMY.md)")
     print(f"  Claude permission preset: {args.autonomy}; push_task_branches: {push_task_branches}; "
           f"task_branch_prefixes: {', '.join(branch_prefixes)}")
+    print(f"  Task loop: {task_loop} (task_loop in .harness/autonomy.json)")
+    if environments:
+        print(f"  Environments: {environments} (environment_strategy in .harness/autonomy.json)")
     print(f"  Adapters:  {', '.join(adapters)}")
     print(f"  Stop-hook verification: {stop_verify} (Claude Code only)")
     print(f"  Protected paths: {', '.join(protected) if protected else 'none'} (plus REVIEW.md and .github/CODEOWNERS)")
@@ -3212,21 +3497,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     skill_root = find_skill_root()
     templates_dir = skill_root / "templates"
 
-    runtime_files = [
-        "harness.py",
-        "harness.cmd",
-        "harness.ps1",
-        "guard-pretool.sh",
-        "verify.sh",
-        "check-stop.sh",
-        "sync-adapters.sh",
-        "validate-verdict.sh",
-        "doctor.sh",
-        "skill-lock.sh",
-        "eval.sh",
-        "mark-reviewed.sh",
-        "smoke-test.sh",
-    ]
+    runtime_files = list(RUNTIME_FILES)
 
     print("Harness Grill Upgrade")
     print(f"  Target:    {target_dir}")
@@ -3389,6 +3660,7 @@ def run_project_suite(repo: Path) -> None:
         "scripts/harness/harness.cmd",
         "scripts/harness/harness.ps1",
         "scripts/harness/validate-verdict.sh",
+        "scripts/harness/next-task.sh",
         "scripts/harness/doctor.sh",
     ]
     if "antigravity" in adapters:
@@ -4172,6 +4444,265 @@ def run_verification_selftests(tmp_base: Path) -> None:
     print("PASS: doctor instruction_style warns on shouted rules and ignores code and glossary terms")
 
 
+def run_workflow_selftests(tmp_base: Path) -> None:
+    """Task packages, next-task, task_loop, the documentation-only warning and local-first environments."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, **overrides: Any) -> Path:
+        proj = tmp_base / name
+        ns: dict[str, Any] = dict(
+            target=str(proj), project=name, topology="solo", skills="none", autonomy="balanced", max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+        )
+        ns.update(overrides)
+        if cmd_bootstrap(argparse.Namespace(**ns)) != 0:
+            fail(f"bootstrap failed for workflow fixture {name}")
+        return proj
+
+    def engine_of(proj: Path) -> Path:
+        return proj / "scripts" / "harness" / "harness.py"
+
+    def set_policy(proj: Path, **changes: Any) -> None:
+        p = proj / ".harness" / "autonomy.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data.update(changes)
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def policy_of(proj: Path) -> dict[str, Any]:
+        return json.loads((proj / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+
+    def write_tasks(proj: Path, tasks: list[dict[str, Any]]) -> None:
+        (proj / ".harness" / "TASKS.json").write_text(
+            json.dumps({"project": proj.name, "topology": "solo", "max_review_cycles": 3, "tasks": tasks}, indent=2) + "\n",
+            encoding="utf-8")
+
+    def task(tid: str, status: str = "pending", deps: list[str] | None = None, package: str | None = None,
+             hitl: bool = False, owner: str = "main") -> dict[str, Any]:
+        t: dict[str, Any] = {"id": tid, "title": f"Task {tid}", "status": status, "owner_role": owner,
+                             "depends_on": deps or [], "hitl_required": hitl}
+        if package:
+            t["package"] = package
+        return t
+
+    def nxt(proj: Path, *extra: str, as_json: bool = True) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+        res = run_harness_sub(engine_of(proj), ["next-task", "--target", str(proj), *(["--json"] if as_json else []), *extra])
+        data: dict[str, Any] = {}
+        if as_json and res.returncode == 0:
+            try:
+                data = json.loads(res.stdout)
+            except ValueError:
+                fail(f"next-task --json output does not parse: {res.stdout!r}")
+        return res, data
+
+    def ids(data: dict[str, Any]) -> list[str]:
+        return [t["id"] for t in data["tasks"]]
+
+    # 1. next-task: packages, stacking, HITL, resume, nothing eligible, errors
+    proj = make("wf-next")
+    graph = [
+        task("T-001", "done"),
+        task("T-002", deps=["T-001"], package="auth"),
+        task("T-003", deps=["T-002"], package="auth"),
+        task("T-004", deps=["T-003"]),
+        task("T-005", deps=["T-001"], hitl=True),
+    ]
+    write_tasks(proj, graph)
+    before = (proj / ".harness" / "TASKS.json").read_bytes()
+    res, data = nxt(proj)
+    if res.returncode != 0 or data["package"] != "auth" or ids(data) != ["T-002", "T-003"]:
+        fail(f"next-task should return package auth [T-002, T-003]: {res.stdout} {res.stderr}")
+    if data["branch"] != "feat/T-002" or data["stack_on"] is not None or data["hitl_required"] or data["resume"] or data["loop"] != "on":
+        fail(f"next-task package metadata is wrong: {data}")
+    res_txt, _ = nxt(proj, as_json=False)
+    if res_txt.returncode != 0 or "feat/T-002" not in res_txt.stdout or "T-003" not in res_txt.stdout:
+        fail(f"next-task text output is wrong: {res_txt.stdout}")
+    if (proj / ".harness" / "TASKS.json").read_bytes() != before:
+        fail("next-task must never write TASKS.json")
+
+    graph[1]["status"] = graph[2]["status"] = "review"
+    write_tasks(proj, graph)
+    _, data = nxt(proj)
+    if data["package"] is not None or ids(data) != ["T-004"] or data["stack_on"] != "feat/T-002" or data["branch"] != "feat/T-004":
+        fail(f"a task whose dependencies are in review must stack on their package branch: {data}")
+    res_txt, _ = nxt(proj, as_json=False)
+    if "Stack on: feat/T-002" not in res_txt.stdout:
+        fail(f"next-task text output must name the stack_on branch: {res_txt.stdout}")
+
+    graph[3]["status"] = "done"
+    write_tasks(proj, graph)
+    _, data = nxt(proj)
+    if ids(data) != ["T-005"] or data["hitl_required"] is not True or data["hitl_tasks"] != ["T-005"]:
+        fail(f"next-task must flag hitl_required: {data}")
+    _, data = nxt(proj, "--owner", "nobody")
+    if data["tasks"] != [] or "nobody" not in data["reason"]:
+        fail(f"--owner must filter tasks: {data}")
+
+    graph[3]["status"] = "pending"
+    graph[4]["status"] = "in_progress"
+    write_tasks(proj, graph)
+    _, data = nxt(proj)
+    if ids(data) != ["T-005"] or data["resume"] is not True:
+        fail(f"an in_progress task must be reported first, as a resume: {data}")
+
+    graph[4]["status"] = "done"
+    graph[3]["status"] = "pending"
+    graph[3]["depends_on"] = ["T-009"]
+    graph.append(task("T-009", "blocked"))
+    write_tasks(proj, graph)
+    res, data = nxt(proj)
+    if res.returncode != 0 or data["tasks"] != [] or data["code"] != "blocked" or "T-004 waits on T-009" not in data["reason"]:
+        fail(f"next-task must say which tasks block progress: {res.stdout}")
+
+    for t in graph:
+        t["status"] = "done"
+    write_tasks(proj, graph)
+    res, data = nxt(proj)
+    if res.returncode != 0 or data["tasks"] != [] or data["code"] != "all_done":
+        fail(f"next-task with everything done must exit 0 with no tasks: {res.stdout}")
+    res_txt, _ = nxt(proj, as_json=False)
+    if res_txt.returncode != 0 or "all tasks are done" not in res_txt.stdout:
+        fail(f"next-task text output must say why nothing is eligible: {res_txt.stdout}")
+
+    write_tasks(proj, [task("T-001", deps=["T-404"])])
+    res, _ = nxt(proj)
+    if res.returncode != 1 or "unknown task T-404" not in res.stderr:
+        fail(f"an unknown dependency must exit 1 with a clear error: {res.returncode} {res.stderr}")
+    write_tasks(proj, [task("T-001", deps=["T-002"]), task("T-002", deps=["T-003"]), task("T-003", deps=["T-001"])])
+    res, _ = nxt(proj)
+    if res.returncode != 1 or "cycle" not in res.stderr:
+        fail(f"a dependency cycle must exit 1 with a clear error: {res.returncode} {res.stderr}")
+    (proj / ".harness" / "TASKS.json").write_text("{not json", encoding="utf-8")
+    res, _ = nxt(proj)
+    if res.returncode != 1 or not res.stderr.strip():
+        fail("a malformed TASKS.json must exit 1 with an error on stderr")
+    print("PASS: next-task returns the first eligible package, stacks on review dependencies, flags HITL, resumes in_progress, and rejects bad graphs")
+
+    custom = make("wf-prefix", branch_prefix=["tarea"])
+    write_tasks(custom, [task("T-001"), task("T-002", package="x")])
+    _, data = nxt(custom)
+    if data["branch"] != "tarea/T-001":
+        fail(f"the project's own branch prefix must win over the default ones: {data}")
+    print("PASS: next-task suggests the project's own branch prefix when one was added")
+
+    # 2. task_loop
+    con = make("wf-conservative", autonomy="conservative")
+    if policy_of(proj).get("task_loop") != "on" or policy_of(con).get("task_loop") != "off":
+        fail("bootstrap must write task_loop on for balanced and off for conservative")
+    if policy_of(make("wf-loop-off", task_loop="off")).get("task_loop") != "off":
+        fail("--task-loop off must override the balanced default")
+    if policy_of(make("wf-loop-on", autonomy="conservative", task_loop="on")).get("task_loop") != "on":
+        fail("--task-loop on must override the conservative default")
+    if policy_of(make("wf-hl", autonomy="high-local")).get("task_loop") != "on":
+        fail("bootstrap must write task_loop on for high-local")
+    old = make("wf-old-policy")
+    legacy = policy_of(old)
+    for key in ("task_loop", "docs_only_warning"):
+        legacy.pop(key, None)
+    (old / ".harness" / "autonomy.json").write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8")
+    write_tasks(old, [task("T-001")])
+    _, data = nxt(old)
+    if data["loop"] != "off":
+        fail("a policy without task_loop must behave as off")
+    skill_txt = (proj / ".agents" / "skills" / "task-execution" / "SKILL.md").read_text(encoding="utf-8")
+    for token in ("next-task.sh", "task_loop", "stack_on", "When the design changes mid-task", "`pr`"):
+        if token not in skill_txt:
+            fail(f"task-execution skill must mention {token}")
+    if "task_loop: on" not in (proj / ".harness" / "AUTONOMY.md").read_text(encoding="utf-8"):
+        fail("AUTONOMY.md must state the task loop")
+    if "task_loop: off" not in (con / ".harness" / "AUTONOMY.md").read_text(encoding="utf-8"):
+        fail("AUTONOMY.md must state the task loop for conservative")
+    print("PASS: task_loop is written per autonomy level, overridable, defaults to off when absent, and the task-execution skill uses next-task")
+
+    # 3. documentation-only warning
+    doc = make("wf-docs")
+    git_c = lambda *a: run_capture(["git", "-C", str(doc), *a])  # noqa: E731
+    git_c("config", "user.name", "Test Runner")
+    git_c("config", "user.email", "test@example.com")
+    git_c("add", "-A")
+    git_c("commit", "-q", "-m", "chore: initial harness")
+    git_c("branch", "-M", "main")
+
+    def full(p: Path) -> subprocess.CompletedProcess[str]:
+        return run_harness_sub(engine_of(p), ["verify", "--full", "--target", str(p)])
+
+    (doc / "docs").mkdir()
+    (doc / "docs" / "a.md").write_text("# a\n", encoding="utf-8")
+    if "WARN:" in full(doc).stdout:
+        fail("verify --full must not warn on the base branch")
+    git_c("checkout", "-q", "-b", "feat/x")
+    warned = full(doc)
+    if DOCS_ONLY_MESSAGE not in warned.stdout or "WARN: this branch only changes documentation" not in warned.stdout:
+        fail(f"verify --full must warn when a branch only changes documentation: {warned.stdout}")
+    set_policy(doc, docs_only_warning="off")
+    silent = full(doc)
+    if "WARN:" in silent.stdout:
+        fail("docs_only_warning off must silence the warning")
+    if warned.returncode != silent.returncode:
+        fail("the documentation-only warning must not change the exit code")
+    set_policy(doc, docs_only_warning="warn")
+    if "WARN:" not in full(doc).stdout:
+        fail("restoring docs_only_warning warn must bring the warning back")
+    if "WARN:" in run_harness_sub(engine_of(doc), ["verify", "--fast", "--target", str(doc)]).stdout:
+        fail("only verify --full may warn about documentation-only branches")
+    (doc / "src").mkdir()
+    (doc / "src" / "app.js").write_text("console.log(1);\n", encoding="utf-8")
+    if "WARN:" in full(doc).stdout:
+        fail("a branch that changes code must not get the documentation-only warning")
+    print("PASS: verify --full warns about documentation-only branches without changing the exit code; off, code changes and the base branch are silent")
+
+    # 4. local-first environments
+    plain = make("wf-env-default")
+    local = make("wf-env-local", skills="all", environments="local-first")
+    cloud = make("wf-env-cloud", environments="cloud")
+    local_agents = (local / "AGENTS.md").read_text(encoding="utf-8")
+    if "**Environments:** local first." not in local_agents or "paid cloud resources" not in local_agents:
+        fail("--environments local-first must add the sentence to AGENTS.md")
+    if "ADR-002 — Local-first environments" not in (local / ".harness" / "DECISIONS.md").read_text(encoding="utf-8"):
+        fail("--environments local-first must record an ADR in DECISIONS.md")
+    if policy_of(local).get("environment_strategy") != "local-first" or policy_of(cloud).get("environment_strategy") != "cloud":
+        fail("--environments must write environment_strategy to the policy")
+    for quiet in (plain, cloud):
+        agents = (quiet / "AGENTS.md").read_text(encoding="utf-8")
+        decisions = (quiet / ".harness" / "DECISIONS.md").read_text(encoding="utf-8")
+        invariants = agents.split("## Invariants")[1].split("## Asking the Human")[0].strip()
+        if "Environments" in agents or "ADR-002" in decisions or "{{" in agents + decisions:
+            fail(f"{quiet.name}: environments text must not be rendered")
+        if "\n\n" in invariants or "\n- \n" in agents or not decisions.endswith("hooks enforce deterministic guardrails uniformly across CLIs.\n"):
+            fail(f"{quiet.name}: optional placeholders left blank lines or stray bullets")
+    if "environment_strategy" in policy_of(plain):
+        fail("a default bootstrap must not write environment_strategy")
+    local_invariants = local_agents.split("## Invariants")[1].split("## Asking the Human")[0].strip()
+    if "\n\n" in local_invariants:
+        fail("the environments bullet must sit inside the Invariants list")
+    doc_out = json.loads(run_harness_sub(engine_of(local), ["doctor", "--target", str(local), "--json"]).stdout)["checks"]
+    for name in ("instruction_budget", "instruction_style"):
+        got = [c for c in doc_out if c["check"] == name][0]
+        if got["status"] != "PASS":
+            fail(f"local-first with all skills must keep {name} passing: {got}")
+    worst = sum(measure_always_on_words(local).values())
+    print(f"PASS: --environments local-first renders the AGENTS.md sentence, ADR and policy key; defaults render none ({worst} always-loaded words, solo with all skills)")
+
+    # 5. next-task.sh wrapper is a runtime file, upgraded and allowed in Claude settings
+    wrapper = proj / "scripts" / "harness" / "next-task.sh"
+    if not wrapper.is_file() or run_capture(["bash", "-n", str(wrapper)]).returncode != 0:
+        fail("next-task.sh must be copied into projects and pass bash -n")
+    if "next-task.sh" not in RUNTIME_FILES:
+        fail("next-task.sh must be in the runtime file list")
+    allow = json.loads((proj / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+    if "Bash(bash scripts/harness/next-task.sh)" not in allow or "Bash(bash scripts/harness/next-task.sh *)" not in allow:
+        fail("next-task.sh must be allowed in generated Claude settings for balanced")
+    wrapper.unlink()
+    miss = [c for c in json.loads(run_harness_sub(engine_of(proj), ["doctor", "--target", str(proj), "--json"]).stdout)["checks"]
+            if c["check"] == "runtime_scripts"]
+    if not miss or miss[0]["status"] != "WARN":
+        fail("doctor must warn when a runtime wrapper such as next-task.sh is missing")
+    up = dict(target=str(proj), update_skills=False, skip_smoke=True, migrate_to_skills=False)
+    if cmd_upgrade(argparse.Namespace(dry_run=False, **up)) != 0 or not wrapper.is_file():
+        fail("upgrade must restore next-task.sh")
+    print("PASS: next-task.sh is a runtime file (bash -n, upgrade, doctor) and allowed in Claude settings")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -4478,6 +5009,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_autonomy_selftests(tmp_base)
             print("=== Self-test: stop-hook verification, protected paths, REVIEW.md, CI ===")
             run_verification_selftests(tmp_base)
+            print("=== Self-test: task packages, next-task, task loop, documentation-only warning, environments ===")
+            run_workflow_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -4571,6 +5104,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="github writes .github/workflows/harness-verify.yml (runs verify.sh --full on every PR)")
     p_boot.add_argument("--codeowner", default="",
                         help="Handle or team (e.g. @acme/platform) that owns the files that decide what passes; writes .github/CODEOWNERS")
+    p_boot.add_argument("--task-loop", dest="task_loop", default="", choices=["", *TASK_LOOP_MODES],
+                        help="on: start the next task package without asking (default for balanced and high-local); off: report it and wait (conservative)")
+    p_boot.add_argument("--environments", default="", choices=["", *ENVIRONMENT_STRATEGIES],
+                        help="local-first: no paid cloud resources without the owner's approval (adds a line to AGENTS.md and an ADR); cloud: only records the policy key")
     p_boot.add_argument("--force", action="store_true")
     p_boot.set_defaults(func=cmd_bootstrap)
 
@@ -4602,6 +5139,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_vv.add_argument("--target", default="", help="Project root for --append-debt and the max_review_cycles lookup")
     p_vv.add_argument("file", nargs="?", default="-")
     p_vv.set_defaults(func=cmd_validate_verdict)
+
+    p_nt = sub.add_parser("next-task", help="Show the next package of tasks to work on (read-only)")
+    p_nt.add_argument("--target", default="")
+    p_nt.add_argument("--json", action="store_true")
+    p_nt.add_argument("--owner", default="", help="Only consider tasks whose owner_role is ROLE")
+    p_nt.set_defaults(func=cmd_next_task)
 
     p_doc = sub.add_parser("doctor", help="Audit harness health, adapter drift, and OS compatibility")
     p_doc.add_argument("--target", default="")

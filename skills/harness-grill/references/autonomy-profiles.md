@@ -35,8 +35,15 @@ The guard (push policy, deny/ask patterns, stop hook) applies to every adapter. 
 | `stop_hook_verify_timeout_seconds` | number | Timeout for that run, default `480`. A timeout counts as a failure. |
 | `protected_paths` | list of globs | Gitignore-style globs (`**`, `*`, `?`) relative to the repo root for files that decide what passes, e.g. `tests/acceptance/**`. Write tools and shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`) on a match need human approval; Claude gets an `Edit(/<glob>)` ask rule. `bootstrap --protect` sets them. `REVIEW.md` and `.github/CODEOWNERS` are always protected. |
 | `task_branch_prefixes` | list | Default `["feat/", "fix/", "chore/", "docs/"]`; `bootstrap --branch-prefix tarea` (repeatable or comma-separated) appends `tarea/`. |
+| `task_loop` | `off` \| `on` | `on`: after a task the agent runs `scripts/harness/next-task.sh` and starts the returned package without asking; it stops only for a HITL gate, a design or scope decision, a review escalation, or when nothing is eligible. `off`: it reports the next package and waits. Default when absent: `off`; `bootstrap` writes `on` for `balanced` and `high-local`, `off` for `conservative` (`--task-loop on\|off` overrides). |
+| `docs_only_warning` | `warn` \| `off` | `verify --full` prints a `WARN:` (never changes the exit code) when the branch differs from `main`/`master` only in documentation (`*.md`, `*.mdx`, `*.txt`, `docs/**`, `.harness/**`). Default `warn`. |
+| `environment_strategy` | `local-first` \| `cloud` (optional) | Set by `bootstrap --environments`. `local-first` also adds one line to `AGENTS.md` and an ADR to `DECISIONS.md`: local emulators and test data, paid cloud resources need the owner's approval. Absent means no stated strategy. |
 
 `balanced` and `high-local` write `push_task_branches: allow`; `conservative` writes `ask`.
+
+### `next-task` (read-only)
+
+`bash scripts/harness/next-task.sh [--target DIR] [--json] [--owner ROLE]` reads `.harness/TASKS.json` and never writes. An `in_progress` task is reported first (resume). Otherwise the first `pending` task, in file order, whose package is eligible wins: every dependency outside the package must be `done` or `review`. The result is the package's tasks that are not `done`, in file order, plus `branch` (the project's own prefix when `--branch-prefix` added one, else the first of `task_branch_prefixes`, followed by the package's first task id, e.g. `feat/T-004`), `stack_on` (the branch of an unmerged `review` dependency, so the new branch is stacked on it), `hitl_required` and `loop`. With nothing eligible it says why (all done, waiting for review, blocked by which ids) and exits 0 with `"tasks": []`. A malformed file, an unknown dependency id or a dependency cycle exits 1.
 
 ### Project-specific Claude Code settings
 
@@ -44,7 +51,7 @@ Put extra permissions, hooks or settings in `.harness/claude-settings.extra.json
 
 ### Existing projects
 
-Projects bootstrapped before these keys exist keep `permission_preset: none` (no allow rules) after `upgrade-harness`; the upgrade prints a note. To opt in, set `"permission_preset": "<profile>"` and `"push_task_branches": "allow"` in `.harness/autonomy.json`, then run `bash scripts/harness/sync-adapters.sh`.
+Projects bootstrapped before these keys exist keep `permission_preset: none` (no allow rules) after `upgrade-harness`; the upgrade prints a note. To opt in, set `"permission_preset": "<profile>"` and `"push_task_branches": "allow"` in `.harness/autonomy.json`, then run `bash scripts/harness/sync-adapters.sh`. Likewise `task_loop` stays `off` until you set `"task_loop": "on"`; run `upgrade-harness --update-skills` to get the package-aware `task-execution` skill.
 
 ---
 

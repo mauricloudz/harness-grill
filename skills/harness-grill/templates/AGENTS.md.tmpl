@@ -1,22 +1,23 @@
 # {{PROJECT_NAME}} — Agent Operating Rules (SSOT)
 
-`AGENTS.md` and `.harness/` are the single source of truth for every CLI (Google Antigravity, Claude Code, OpenAI Codex). Never hand-edit generated adapters (`CLAUDE.md`, `.claude/`, `.codex/`, `.agents/hooks.json`): change `.harness/` or `.agents/skills/` and run `bash scripts/harness/sync-adapters.sh`.
+`AGENTS.md` and `.harness/` are the single source of truth for every CLI (Antigravity, Claude Code, Codex). Never hand-edit generated adapters (`CLAUDE.md`, `.claude/`, `.codex/`, `.agents/hooks.json`): change `.harness/` or `.agents/skills/` and run `bash scripts/harness/sync-adapters.sh`.
 
 ## Session Start
 
-Read in order: `git status` and current branch → `.harness/PROGRESS.md` → the active or next `pending` task in `.harness/TASKS.json` → `.harness/AUTONOMY.md`. Read only the sections of `.harness/SPEC.md` the task needs, then follow the `task-execution` skill.
+Read in order: `git status` and current branch → `.harness/PROGRESS.md` → the active or next package (`bash scripts/harness/next-task.sh`) → `.harness/AUTONOMY.md`. Read only the sections of `.harness/SPEC.md` the task needs, then follow the `task-execution` skill.
 
 {{OPERATING_MODEL}}
 
 ## Invariants
 
-- **One task at a time** on its own branch (`feat/T-XXX`), inside its `scope_paths`. Scope changes go through `.harness/TASKS.json` first.
+- **One package at a time:** tasks sharing a `package` (else one task) ship on one branch (`feat/T-XXX`) and one PR, inside their `scope_paths`. Scope changes go through `.harness/TASKS.json` first.
 - **Verify deterministically:** `bash scripts/harness/verify.sh --fast` after edits, `--full` before review or merge. Run the app and show evidence (`verify` skill) before review; reviewer rules live in `REVIEW.md`.
 - **Independent review before merge:** every task needs an `APPROVE` verdict from `senior-reviewer` (fresh context, read-only), validated by `scripts/harness/validate-verdict.sh`. `P0`/`P1` block, `P2` goes to `.harness/TECH_DEBT.md`, and after {{MAX_REVIEW_CYCLES}} cycles the human decides.
 - **Keep it small (`Ponytail` = `{{PONYTAIL_ENABLED}}`):** reuse what exists before adding abstractions or packages; never trade away validation, security, error handling, or accessibility.
 - **Commits:** Conventional Commits in the author's voice, never with AI co-authorship trailers.
 - **Autonomy:** obey `.harness/AUTONOMY.md`; never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env*`, `*.pem`, `*.key`).
 - **Command form:** one command per call, no `cd … &&` prefix (use `-C`, `--prefix` or absolute paths); push with the full `git push origin <branch>`; change files with the edit tools, not `sed` or scripts. Permission rules match the command text, so other forms prompt the human.
+{{ENVIRONMENT_LINE}}
 - **Handoff:** update `.harness/PROGRESS.md` before ending a session (`session-handoff` skill).
 
 ## Asking the Human
@@ -29,4 +30,4 @@ For every HITL gate, design decision, or review escalation, ask **one question a
 - **Memory & governance:** `.harness/PROGRESS.md`, `.harness/DECISIONS.md`, `.harness/TECH_DEBT.md`, `.harness/AUTONOMY.md`, `.harness/autonomy.json`
 {{ROLES_MAP_LINE}}
 {{PROJECT_SKILLS_LINE}}
-- **Scripts (macOS, Linux, Windows):** `scripts/harness/` — `harness.py` engine with `.sh`, `.cmd`, and `.ps1` wrappers (`verify`, `doctor`, `sync-adapters`, `validate-verdict`, `smoke-test`)
+- **Scripts:** `scripts/harness/` — `harness.py` with `.sh`/`.cmd`/`.ps1` wrappers (`verify`, `doctor`, `sync-adapters`, `validate-verdict`, `next-task`, `smoke-test`)

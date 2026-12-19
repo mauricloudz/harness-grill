@@ -26,6 +26,8 @@ Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and 
    - `conservative` — nothing is pre-approved in Claude Code: every edit, commit and push prompts as usual (Stop hook blocks on stale `PROGRESS.md`).
    - `high-local` — `balanced` plus any package script, `git merge`/`pull --ff-only`, and `gh pr create/edit/view`; still asks to merge PRs or push `main`.
 
+   Also ask whether the agent should go straight to the next task package when one finishes (`--task-loop`): `on` *(Recommended for `balanced` and `high-local`)* starts it without asking and still stops at HITL gates and design decisions; `off` reports it and waits.
+
    Also ask the **task branch prefix** if the user's convention is not `feat/` (e.g. `tarea/`) and pass it as `--branch-prefix`.
 2. **Hard-blocked actions (`PreToolUse` denylist — automatic deny across all 3 CLIs):**
    - Destructive shell commands (`rm -rf /`, `git push --force`, `git reset --hard`, `DROP TABLE`, `TRUNCATE`, remote DB resets).
@@ -39,7 +41,8 @@ Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and 
 4. **Stop hook behavior (`check-stop.sh`):**
    - Warns or blocks session exit if `.harness/PROGRESS.md` is stale relative to modified files or current branch.
    - In Claude Code, `stop_hook_verify` can also run `verify.sh --fast` when the working tree has changes and block the stop while it fails (up to three tries). Ask as one multiple-choice question: `cloud` *(Recommended, runs only in Claude Code cloud sessions)*, `always`, or `off` (`--stop-verify`). Other CLIs keep the PROGRESS check only: their hook timeouts are about 15 seconds, too short for the checks.
-5. **Files that decide what passes and CI:**
+5. **Environment strategy**, asked as one multiple-choice question: `local-first` *(Recommended when cloud resources cost money)* — local emulators and test data until the final stage, paid cloud resources need approval (`--environments local-first`; it writes an ADR in `.harness/DECISIONS.md`); `cloud` — cloud services from the start (`--environments cloud`); or skip it (no flag).
+6. **Files that decide what passes and CI:**
    - Ask which paths decide what passes (acceptance tests, the check config, CI files, fixtures), one question at a time with the detected candidates first and `none` as an option. They become `--protect` globs (`protected_paths`): edits need human approval. `REVIEW.md` and `.github/CODEOWNERS` are always protected.
    - Ask whether to generate the GitHub workflow: `--ci github` *(Recommended when the project is on GitHub)* or `--ci none`. It runs the same `verify.sh --full` on every pull request. If the user works with others, also ask for the code-owner handle (`--codeowner @org/team`) that owns those files.
 
@@ -57,6 +60,8 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
   --skills "<none|all|frontend-ui,backend-db,ai-integrations,e2e-verify,design-system>" \
   --autonomy "<conservative|balanced|high-local>" \
   --branch-prefix "<only if not feat/, e.g. tarea/>" \
+  --task-loop "<on|off, default follows the autonomy level>" \
+  --environments "<local-first|cloud, optional>" \
   --max-cycles "<3>" \
   --ponytail "<true|false>" \
   --adapters "antigravity,claude,codex" \

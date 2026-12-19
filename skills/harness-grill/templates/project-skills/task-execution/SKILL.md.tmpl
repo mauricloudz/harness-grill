@@ -7,11 +7,11 @@ description: >-
 
 # Task Execution Runbook
 
-Follow this lifecycle for every task in `.harness/TASKS.json`:
+Follow this lifecycle for every task package in `.harness/TASKS.json` (tasks sharing a `package` ship together; a task without one is its own package):
 
-1. **Preflight:** Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the target task `T-XXX` in `.harness/TASKS.json`.
-2. **Branching:** Create `feat/T-XXX` from clean `main` (or a dedicated worktree if running disjoint parallel tasks).
-3. **Implementation:** {{IMPLEMENTATION_STEP}} Apply minimal, clean code (`ponytail` ladder when enabled = `{{PONYTAIL_ENABLED}}`) strictly within `scope_paths`.
+1. **Preflight:** Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the target package in `.harness/TASKS.json`. Without a given task, run `bash scripts/harness/next-task.sh` (`--json` for scripts): it lists the package's tasks in order, resumes `in_progress` work first, and flags HITL tasks.
+2. **Branching:** Create the `branch` that `next-task.sh` suggests (`feat/T-XXX`, named after the package's first task) from clean `main`, or from the `stack_on` branch when it is set (its tasks are in `review`, not merged), and say so in the PR description. Use a dedicated worktree for disjoint parallel packages. Set each task to `in_progress` when you start it.
+3. **Implementation:** {{IMPLEMENTATION_STEP}} Apply minimal, clean code (`ponytail` ladder when enabled = `{{PONYTAIL_ENABLED}}`) within the tasks' `scope_paths`, one task after another.
 4. **HITL & Design Decision Gate:** When the task hits a HITL gate from `.harness/AUTONOMY.md` or needs a design/scope decision, pause and ask per **Asking the Human** in `AGENTS.md`.
 5. **Deterministic Gate:** Run `bash scripts/harness/verify.sh --fast` during iteration and `bash scripts/harness/verify.sh --full` before review.
 6. **QA Gate (if applicable):** {{QA_GATE_STEP}}
@@ -19,5 +19,19 @@ Follow this lifecycle for every task in `.harness/TASKS.json`:
 8. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md` and validate its JSON output with `bash scripts/harness/validate-verdict.sh --append-debt`.
 9. **Loop / Merge:**
    - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before escalating to the human — ask as in Step 4).
-   - If `APPROVE`: the `--append-debt` run already logged the `P2` findings in `.harness/TECH_DEBT.md`. Merge to `main` with a concise Conventional Commit (no AI co-authorship trailers), set task status to `done`, and update `.harness/PROGRESS.md`.
+   - If `APPROVE`: the `--append-debt` run already logged the `P2` findings in `.harness/TECH_DEBT.md`. Merge to `main` (or open the package PR when merges go through a PR) with a concise Conventional Commit (no AI co-authorship trailers), set every task of the package to `done` once merged (`review` while the PR is open), and update `.harness/PROGRESS.md`.
 10. **Learn:** If the user corrected your approach or the same review finding came back, follow the `skillify` skill so the lesson is applied next time.
+11. **Next task:** Read `task_loop` in `.harness/autonomy.json` (missing means `off`). When it is `on`, run `bash scripts/harness/next-task.sh` and start the package it returns from Step 1 without asking; stop only for a HITL gate, a design or scope decision, a review escalation, or when nothing is eligible. When it is `off`, report the next package and wait.
+
+## Packages
+
+- One branch and one PR per package. Code ships with its tests and documentation in the same PR; `verify.sh --full` warns when a branch changes only documentation, which is fine only when the task is documentation by design.
+- When the package changes a contract between sides (API, schema, events), make the contract the first commit.
+- The PR title comes from the package's first task. Once the PR exists, write its URL or number in `pr` on every task of the package.
+- Statuses move as work progresses: `pending`, `in_progress`, `review` (PR open, not merged), `done`.
+
+## When the design changes mid-task
+
+1. List the flow as you now understand it, step by step, and wait for the owner's corrections.
+2. Record the decision in `.harness/DECISIONS.md` and update `.harness/SPEC.md` on the same branch; changing `SPEC.md` is a HITL gate, so ask as in Step 4 unless the owner already approved it.
+3. Only then redo the code.

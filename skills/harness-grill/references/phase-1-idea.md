@@ -11,9 +11,17 @@ Cover these dimensions in order (typically 5–7 focused questions total; stop e
 1. **Core problem & primary user:** Who uses this and what painful outcome changes on day one?
 2. **MVP boundary vs later phases:** What is strictly inside v1 (shippable end-to-end) vs explicitly deferred to Phase 2+?
 3. **Architecture & tech stack:** Runtime, framework, database/storage, hosting, and external APIs/integrations.
-4. **Hard constraints & invariants:** Security/auth boundaries, multi-tenancy, privacy/compliance laws, cost ceilings, offline/latency targets, or browser/OS constraints.
+4. **Hard constraints & invariants:** Security/auth boundaries, multi-tenancy, privacy/compliance laws, cost ceilings (Phase 3 asks whether to start local-first), offline/latency targets, or browser/OS constraints.
 5. **Data model & critical user flows:** Top 2–4 end-to-end flows that must never break.
 6. **Top technical or product risks:** What could fail silently or blow up scope if ignored early?
+
+### Task Fields (`TASKS.json`)
+Besides `id`, `title`, `status`, `owner_role`, `depends_on`, `scope_paths`, `hitl_required`, `acceptance_criteria` and `verification`, a task can carry:
+- `package` (optional string): tasks that share a `package` ship together on one branch and one PR. A task without `package` is its own package. Group the tasks of one feature (contract, backend, screen, tests, docs) so a PR shows something working, not a run of documentation-only PRs.
+- `pr` (optional URL or number): written on every task of the package once its PR exists.
+- `status`: `pending` → `in_progress` → `review` (PR open, not merged) → `done`; `blocked` marks work waiting on something outside the backlog. `bash scripts/harness/next-task.sh` treats a dependency in `review` or `done` as satisfied (a `review` dependency makes the new branch stack on its package branch) and reads nothing else.
+
+Plan packages so the backlog says what comes next: after a task, the agent runs `next-task.sh` instead of asking what to do.
 
 ### Step 1.3 — Draft & Approve Plan
 Present a concise architecture summary and propose:
