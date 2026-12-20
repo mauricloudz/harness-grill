@@ -122,7 +122,7 @@ Skills grow with the project: the `skillify` skill turns your corrections and re
 
 ## Guardrails, Autonomy & Verification
 
-> Unreleased: everything in this section is on `main` but not in the latest tag (v0.3.0).
+> New in v0.4.0.
 
 **The guard fails closed.** The `.sh`/`.cmd`/`.ps1` launchers probe for a real Python 3 (the Windows Store `python3` stub is skipped; set `HARNESS_PYTHON` to pick one). If none is found, or the guard exits with anything other than 0 or 2, the tool call is blocked. `check-stop.sh` warns and exits 0 without Python, so a broken Stop hook cannot trap the agent. The guard also sees through `git -C <path>` and `git -c k=v`, and checks commit messages passed with `-F <file>`, `-F -`, repeated `-m` or a heredoc. It asks before edits to the harness guardrail files (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), by edit tools or shell writes, and before commands that discard uncommitted work: `git checkout -- <path>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
 

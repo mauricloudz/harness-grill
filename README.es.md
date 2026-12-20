@@ -87,7 +87,7 @@ Las skills crecen con el proyecto: la skill `skillify` convierte tus correccione
 
 ## Guardas, Autonomía y Verificación
 
-> Sin publicar: todo lo de esta sección está en `main`, pero no en la última etiqueta (v0.3.0).
+> Nuevo en v0.4.0.
 
 **La guarda falla cerrada.** Los lanzadores `.sh`/`.cmd`/`.ps1` buscan un Python 3 real (se descarta el stub `python3` de la Microsoft Store; `HARNESS_PYTHON` permite elegir uno). Si no hay ninguno, o la guarda termina con un código distinto de 0 o 2, la llamada a la herramienta se bloquea. `check-stop.sh` avisa y termina con 0 sin Python, para que un hook Stop roto no atrape al agente. La guarda también ve a través de `git -C <ruta>` y `git -c k=v`, y revisa los mensajes de commit pasados con `-F <archivo>`, `-F -`, `-m` repetido o un heredoc. Pide aprobación antes de editar los archivos de guardarraíles del harness (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), con herramientas de edición o escrituras de shell, y antes de comandos que descartan trabajo sin commitear: `git checkout -- <ruta>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
 

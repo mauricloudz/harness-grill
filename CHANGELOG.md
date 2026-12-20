@@ -2,7 +2,7 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-20
 
 ### Added
 - **Autonomy presets now do something in Claude Code:** `.harness/autonomy.json` gains `permission_preset` (`none|conservative|balanced|high-local`), `push_task_branches` (`ask|allow`) and `task_branch_prefixes` (default `feat/ fix/ chore/ docs/`; `bootstrap --branch-prefix` appends more). `sync` renders `permissions.allow` (edits, local git, harness scripts, detected stack check commands; `high-local` adds merge/pull and `gh pr` commands) and an always-on `permissions.ask` list (guardrail files, `gh pr merge`, pushes to `main`/`master`).
