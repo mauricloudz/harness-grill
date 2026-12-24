@@ -9,7 +9,7 @@ description: >-
 
 Follow this lifecycle for every task package in `.harness/TASKS.json` (tasks sharing a `package` ship together; a task without one is its own package):
 
-1. **Preflight:** Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the target package in `.harness/TASKS.json`. Without a given task, run `bash scripts/harness/next-task.sh` (`--json` for scripts): it lists the package's tasks in order, resumes `in_progress` work first, and flags HITL tasks.
+1. **Preflight:** Run `bash scripts/harness/brief.sh` if this session has not yet (git state, next package, progress), then read `.harness/AUTONOMY.md` and the target package in `.harness/TASKS.json`. Without a given task, take the package that `bash scripts/harness/next-task.sh` returns (`--json` for scripts): it lists the package's tasks in order, resumes `in_progress` work first, and flags HITL tasks.
 2. **Branching:** Create the `branch` that `next-task.sh` suggests (`feat/T-XXX`, named after the package's first task) from clean `main`, or from the `stack_on` branch when it is set (its tasks are in `review`, not merged), and say so in the PR description. Use a dedicated worktree for disjoint parallel packages. Set each task to `in_progress` when you start it.
 3. **Implementation:** {{IMPLEMENTATION_STEP}} Apply minimal, clean code (`ponytail` ladder when enabled = `{{PONYTAIL_ENABLED}}`) within the tasks' `scope_paths`, one task after another.
 4. **HITL & Design Decision Gate:** When the task hits a HITL gate from `.harness/AUTONOMY.md` or needs a design/scope decision, pause and ask per **Asking the Human** in `AGENTS.md`.

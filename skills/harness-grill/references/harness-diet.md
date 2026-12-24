@@ -35,7 +35,7 @@ On Windows use `scripts\harness\harness.cmd eval ...`, `mark-reviewed ...`, and 
 
 Remove first:
 
-- Folder tours and file maps the model finds with a search in seconds.
+- Folder tours and file maps in always-loaded files that the model finds with a search in seconds. (`.harness/INDEX.md` is read on demand; keep it to one line per path.)
 - "Think hard" and similar nudges; newer models decide how long to think.
 - Shouted rules (`IMPORTANT`, `MUST`, `NEVER`, `ALWAYS`). Newer models apply them too widely. `doctor` check `instruction_style` warns about them.
 - Step-by-step instructions that belong in a skill, loaded only when needed.

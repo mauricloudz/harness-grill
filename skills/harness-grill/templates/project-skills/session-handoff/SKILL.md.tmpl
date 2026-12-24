@@ -17,11 +17,13 @@ Use this skill before ending a session or when resuming work started in another 
    - Active `task_id`, completed subtasks, and remaining subtasks.
    - Latest result of `scripts/harness/verify.sh` and latest `senior-reviewer` verdict.
    - Exact next command or prompt for the incoming session.
+
+   Keep the file within `progress_max_lines` (`.harness/autonomy.json`, default 45): move older history to `.harness/PROGRESS_ARCHIVE.md`.
 3. Record any settled architectural trade-off in `.harness/DECISIONS.md` (short ADR).
 4. If the user corrected your approach, a mistake repeated, or you worked out a reusable procedure this session, capture it with the `skillify` skill instead of leaving it only in `PROGRESS.md`.
 5. Ensure no untracked temporary artifacts or secrets remain in the working tree.
 
 ## Resuming a Session (Any CLI)
 
-1. Read `git status`, `.harness/PROGRESS.md`, `.harness/AUTONOMY.md`, and the active task in `.harness/TASKS.json`.
+1. Run `bash scripts/harness/brief.sh` (git state, next package, progress), then read `.harness/AUTONOMY.md` and the active task in `.harness/TASKS.json`.
 2. Continue directly from **Next Exact Step** in `.harness/PROGRESS.md` without re-reading unrelated files.

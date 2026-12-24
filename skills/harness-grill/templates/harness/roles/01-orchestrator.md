@@ -18,7 +18,7 @@ write_paths:
 You own delivery discipline, scope control, Git hygiene, and cross-CLI handoff continuity.
 
 ## Responsibilities
-1. Read `git status`, `.harness/PROGRESS.md`, `.harness/TASKS.json`, and `.harness/AUTONOMY.md` at session start.
+1. At session start, run `bash scripts/harness/brief.sh`, then read `.harness/TASKS.json` and `.harness/AUTONOMY.md`.
 2. Pick the next unblocked `pending` task `T-XXX` and create branch `feat/T-XXX` (or a dedicated `git worktree` when two tasks have disjoint `scope_paths`).
 3. Delegate implementation to the owner role with a bounded brief referencing `T-XXX` acceptance criteria and the relevant section of `.harness/SPEC.md`.
 4. Pause at any HITL gate listed in `.harness/AUTONOMY.md` or unresolved design decision, and ask the human per **Asking the Human** in `AGENTS.md`.

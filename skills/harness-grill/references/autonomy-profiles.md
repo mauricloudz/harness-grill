@@ -38,8 +38,14 @@ The guard (push policy, deny/ask patterns, stop hook) applies to every adapter. 
 | `task_loop` | `off` \| `on` | `on`: after a task the agent runs `scripts/harness/next-task.sh` and starts the returned package without asking; it stops only for a HITL gate, a design or scope decision, a review escalation, or when nothing is eligible. `off`: it reports the next package and waits. Default when absent: `off`; `bootstrap` writes `on` for `balanced` and `high-local`, `off` for `conservative` (`--task-loop on\|off` overrides). |
 | `docs_only_warning` | `warn` \| `off` | `verify --full` prints a `WARN:` (never changes the exit code) when the branch differs from `main`/`master` only in documentation (`*.md`, `*.mdx`, `*.txt`, `docs/**`, `.harness/**`). Default `warn`. |
 | `environment_strategy` | `local-first` \| `cloud` (optional) | Set by `bootstrap --environments`. `local-first` also adds one line to `AGENTS.md` and an ADR to `DECISIONS.md`: local emulators and test data, paid cloud resources need the owner's approval. Absent means no stated strategy. |
+| `progress_max_lines` | number | Lines of `.harness/PROGRESS.md` that `brief` prints; `doctor` check `context_size` warns when the file is longer. Older history belongs in `.harness/PROGRESS_ARCHIVE.md`. Default `45` (also when absent); `0` disables. |
+| `index_max_lines` | number | `doctor` `context_size` warns when `.harness/INDEX.md` is longer. Default `120` (also when absent); `0` disables. |
 
 `balanced` and `high-local` write `push_task_branches: allow`; `conservative` writes `ask`.
+
+### `brief` (read-only)
+
+`bash scripts/harness/brief.sh [--target DIR] [--json]` is the first step of a session. It prints the project name, branch, last commit, number of dirty paths, a one-line policy summary, the next package (same logic as `next-task`), the first `progress_max_lines` lines of `PROGRESS.md`, and a pointer to `.harness/INDEX.md` when it exists. It never writes. It exits 1 only without a `.harness/` directory; a malformed `TASKS.json` is reported on the next-package line with exit 0.
 
 ### `next-task` (read-only)
 
