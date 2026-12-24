@@ -49,7 +49,7 @@ Supporting references, loaded only when a phase points to them:
 When the user switches to a new model generation, or `doctor` reports `harness_review` or `instruction_budget`, follow [references/harness-diet.md](./references/harness-diet.md).
 
 ## Upgrading an Existing Harness (Non-Destructive)
-When a target repository already contains `.harness/` and only needs updated runtime scripts (`guard-pretool.sh`, `verify.sh`, `check-stop.sh`, `sync-adapters.sh`, `validate-verdict.sh`, `next-task.sh`, `smoke-test.sh`) without overwriting specs, tasks, or autonomy rules:
+When a target repository already contains `.harness/` and only needs updated runtime scripts (`guard-pretool.sh`, `verify.sh`, `check-stop.sh`, `sync-adapters.sh`, `validate-verdict.sh`, `next-task.sh`, `brief.sh`, `smoke-test.sh`) without overwriting specs, tasks, or autonomy rules:
 
 ```bash
 bash "<SKILL_DIR>/scripts/upgrade-harness.sh" --target "<TARGET_REPO_DIR>" --dry-run

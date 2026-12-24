@@ -3,7 +3,7 @@
 
 Zero third-party dependencies (Python 3 standard library only).
 Provides: audit, bootstrap, sync, guard, stop, verify, validate-verdict,
-doctor, upgrade, and smoke-test.
+brief, next-task, doctor, upgrade, and smoke-test.
 """
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ RUNTIME_FILES = (
     "sync-adapters.sh",
     "validate-verdict.sh",
     "next-task.sh",
+    "brief.sh",
     "doctor.sh",
     "skill-lock.sh",
     "eval.sh",
@@ -81,6 +82,22 @@ DEFAULT_REVIEW_FAILURE = (
     'TODO: describe the worst thing a bug can cause here (for example "someone sees another user\'s data")'
 )
 DEBT_HEADING = "## From reviews"
+DEFAULT_PROGRESS_MAX_LINES = 45
+DEFAULT_INDEX_MAX_LINES = 120
+PROGRESS_ARCHIVE_REL = ".harness/PROGRESS_ARCHIVE.md"
+INDEX_REL = ".harness/INDEX.md"
+BRIEF_LINE_CHARS = 200
+BRIEF_MAX_TASKS = 6
+BRIEF_POLICY_KEYS = (
+    "profile", "permission_preset", "push_task_branches", "task_loop", "stop_hook_verify", "environment_strategy",
+)
+# CLI caches and test output that are easy to commit by accident
+CLI_CACHE_DIRS = (".cloudflare", ".wrangler", ".vercel", ".netlify", "playwright-report", "test-results")
+# Top-level directories that are dependencies or build output, not worth a line in INDEX.md
+INDEX_SKIP_DIRS = (
+    "node_modules", "dist", "build", "out", "target", "coverage", "vendor", "venv", "__pycache__",
+    "playwright-report", "test-results",
+)
 
 DEFAULT_POLICY: dict[str, Any] = {
     "profile": "balanced",
@@ -95,6 +112,8 @@ DEFAULT_POLICY: dict[str, Any] = {
     "task_branch_prefixes": list(DEFAULT_TASK_BRANCH_PREFIXES),
     "task_loop": "off",
     "docs_only_warning": "warn",
+    "progress_max_lines": DEFAULT_PROGRESS_MAX_LINES,
+    "index_max_lines": DEFAULT_INDEX_MAX_LINES,
     "adapters": list(DEFAULT_ADAPTERS),
     "deny_command_patterns": [
         r"(^|[;&|\s])rm\s+-[a-zA-Z]*r[a-zA-Z]*f\s+(/|~|/\*|\.git)(\s|$)",
@@ -505,7 +524,7 @@ def build_claude_permissions(root: Path, policy: dict[str, Any]) -> dict[str, An
         for sub in ("status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "fetch"):
             allow += with_args(f"git {sub}")
         allow += [f"Bash(git {c} *)" for c in ("add", "commit", "switch", "checkout -b", "restore --staged", "mv")]
-        for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters", "next-task"):
+        for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters", "next-task", "brief"):
             allow += with_args(f"bash scripts/harness/{script}.sh")
         allow += detect_stack_allow_rules(root, preset)
         if str(policy.get("push_task_branches")) == "allow":
@@ -735,7 +754,8 @@ def render_adapter_files(
             f"# {project_name} — Cursor Harness Adapter",
             "",
             "Follow `AGENTS.md` and `.harness/` as the Single Source of Truth.",
-            "Before editing code, read `.harness/PROGRESS.md`, `.harness/TASKS.json`, and `.harness/AUTONOMY.md`.",
+            "Start a session with `scripts/harness/brief.sh` (or `scripts/harness/harness.ps1 brief` on Windows).",
+            "Before editing code, read `.harness/AUTONOMY.md` and the active tasks in `.harness/TASKS.json`.",
             "Run `scripts/harness/verify.sh --fast` (or `scripts/harness/harness.ps1 verify --fast` on Windows) before completing any task.",
             "",
         ])
@@ -1562,13 +1582,17 @@ def cmd_guard(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def ensure_cache_ignored(root: Path) -> None:
-    """Keep .harness/.cache/ (stop-hook counters) out of git by listing it in .harness/.gitignore."""
+    """Keep .harness/.cache/ (stop-hook counters) and .harness/scratch/ (throwaway QA files) out of git
+    by listing them in .harness/.gitignore."""
     ignore = root / ".harness" / ".gitignore"
     current = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
-    if ".cache/" in (ln.strip() for ln in current.splitlines()):
+    listed = {ln.strip() for ln in current.splitlines()}
+    missing = [entry for entry in (".cache/", "scratch/") if entry not in listed]
+    if not missing:
         return
     ignore.parent.mkdir(parents=True, exist_ok=True)
-    ignore.write_text(current + ("" if not current or current.endswith("\n") else "\n") + ".cache/\n", encoding="utf-8", newline="\n")
+    head = current + ("" if not current or current.endswith("\n") else "\n")
+    ignore.write_text(head + "".join(f"{entry}\n" for entry in missing), encoding="utf-8", newline="\n")
 
 
 def run_stop_verify(root: Path, policy: dict[str, Any]) -> tuple[bool, str]:
@@ -1868,6 +1892,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     if mode == "full" and str(load_policy(root).get("docs_only_warning") or "warn") == "warn" and docs_only_branch(root):
         print(f"WARN: {DOCS_ONLY_MESSAGE}")
+    if mode == "full":
+        caches = untracked_cache_dirs(root)
+        if caches:
+            print(f"WARN: {untracked_caches_message(caches)}")
 
     if failures > 0:
         sys.stderr.write(f"\nVerification failed with {failures} error(s).\n")
@@ -2140,19 +2168,14 @@ def load_task_graph(root: Path) -> list[dict[str, Any]]:
     return tasks
 
 
-def cmd_next_task(args: argparse.Namespace) -> int:
-    root = Path(args.target).resolve() if args.target else resolve_repo_root()
-    try:
-        tasks = load_task_graph(root)
-    except ValueError as exc:
-        sys.stderr.write(f"Error: {exc}\n")
-        return 1
+def next_task_package(root: Path, owner: str = "") -> dict[str, Any]:
+    """The next package to work on, shared by `next-task` and `brief`. Raises ValueError on a bad TASKS.json."""
+    tasks = load_task_graph(root)
     policy = load_policy(root)
     loop = str(policy.get("task_loop") or "off")
     if loop not in TASK_LOOP_MODES:
         loop = "off"
     prefix = task_branch_prefix(policy)
-    owner = str(getattr(args, "owner", "") or "")
 
     by_id = {t["id"]: t for t in tasks}
 
@@ -2234,6 +2257,16 @@ def cmd_next_task(args: argparse.Namespace) -> int:
             reason = "; ".join(parts) or "nothing can start"
         picked = {"package": None, "resume": False, "tasks": [], "branch": None, "stack_on": None,
                   "hitl_required": False, "hitl_tasks": [], "loop": loop, "notes": [], "code": code, "reason": reason}
+    return picked
+
+
+def cmd_next_task(args: argparse.Namespace) -> int:
+    root = Path(args.target).resolve() if args.target else resolve_repo_root()
+    try:
+        picked = next_task_package(root, str(getattr(args, "owner", "") or ""))
+    except ValueError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
     if args.json:
         print(json.dumps(picked, indent=2, ensure_ascii=False))
         return 0
@@ -2253,6 +2286,217 @@ def cmd_next_task(args: argparse.Namespace) -> int:
     for note in picked["notes"]:
         print(f"Note: {note}")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: brief (read-only: one-screen summary to start a session)
+# ---------------------------------------------------------------------------
+
+def line_limit(policy: dict[str, Any], key: str, default: int) -> int:
+    """A line limit from the policy. 0 (or less) disables it; anything that is not a number means the default."""
+    value = policy.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(int(value), 0)
+
+
+def read_lines(path: Path) -> list[str]:
+    """Lines of a text file without trailing blank lines; empty when the file is missing or unreadable."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
+    except OSError:
+        return []
+
+
+def clip(line: str) -> str:
+    return line if len(line) <= BRIEF_LINE_CHARS else line[: BRIEF_LINE_CHARS - 3] + "..."
+
+
+def git_read(root: Path, *args: str) -> str | None:
+    """Output of a read-only git command, or None when it fails or git is not installed."""
+    try:
+        res = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+    except OSError:
+        return None
+    return res.stdout.rstrip() if res.returncode == 0 else None
+
+
+def find_harness_root(start: Path) -> Path | None:
+    """The closest directory at or above `start` that has .harness/, without leaving the git repository."""
+    for candidate in (start, *start.parents):
+        if (candidate / ".harness").is_dir():
+            return candidate
+        if (candidate / ".git").exists():
+            break
+    return None
+
+
+def collect_brief(root: Path) -> dict[str, Any]:
+    policy = load_policy(root)
+    try:
+        written = json.loads((root / ".harness" / "autonomy.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        written = {}
+    if not isinstance(written, dict):
+        written = {}
+
+    project = root.name
+    try:
+        tasks_data = json.loads((root / ".harness" / "TASKS.json").read_text(encoding="utf-8"))
+        project = str(tasks_data.get("project") or project)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    is_git = git_read(root, "rev-parse", "--is-inside-work-tree") == "true"
+    branch: str | None = None
+    last_commit: dict[str, str] | None = None
+    dirty: int | None = None
+    if is_git:
+        branch = git_read(root, "symbolic-ref", "--short", "-q", "HEAD") or "(detached HEAD)"
+        log = git_read(root, "log", "-1", "--format=%h%x09%s")
+        if log:
+            short_hash, _, subject = log.partition("\t")
+            last_commit = {"hash": short_hash, "subject": clip(subject)}
+        status = git_read(root, "status", "--porcelain")
+        dirty = None if status is None else len(status.splitlines())
+
+    try:
+        next_package = next_task_package(root)
+    except Exception as exc:  # a broken backlog must not stop a session from starting
+        next_package = {"error": str(exc)}
+
+    lines = read_lines(root / ".harness" / "PROGRESS.md")
+    limit = line_limit(policy, "progress_max_lines", DEFAULT_PROGRESS_MAX_LINES)
+    shown = lines[:limit] if limit else lines
+    return {
+        "project": project,
+        "git": is_git,
+        "branch": branch,
+        "last_commit": last_commit,
+        "dirty_paths": dirty,
+        "policy": {key: written[key] for key in BRIEF_POLICY_KEYS if written.get(key) not in (None, "")},
+        "next": next_package,
+        "progress": {
+            "present": (root / ".harness" / "PROGRESS.md").is_file(),
+            "lines": [clip(ln) for ln in shown],
+            "total_lines": len(lines),
+            "cut_lines": len(lines) - len(shown),
+        },
+        "index": INDEX_REL if (root / INDEX_REL).is_file() else None,
+    }
+
+
+def render_next_package(picked: dict[str, Any]) -> list[str]:
+    if "error" in picked:
+        return [f"Next package: error: {picked['error']}"]
+    if not picked["tasks"]:
+        return [f"Next package: none ({picked['code']}: {picked['reason']})"]
+    label = picked["package"] or "single task"
+    out = [f"Next package: {label}{' (resume in_progress)' if picked['resume'] else ''}"]
+    out += [f"  {t['id']} [{t['status']}] {t['title']}" for t in picked["tasks"][:BRIEF_MAX_TASKS]]
+    hidden = len(picked["tasks"]) - BRIEF_MAX_TASKS
+    if hidden > 0:
+        out.append(f"  (+{hidden} more; see next-task)")
+    branch = f"Task branch: {picked['branch']}"
+    if picked["stack_on"]:
+        branch += f", stack on {picked['stack_on']}"
+    out.append(branch)
+    if picked["hitl_required"]:
+        out.append(f"HITL required: {', '.join(picked['hitl_tasks'])} (ask before starting)")
+    return out
+
+
+def render_brief(data: dict[str, Any]) -> str:
+    out = [f"Project: {data['project']}"]
+    if data["git"]:
+        commit = data["last_commit"]
+        dirty = data["dirty_paths"]
+        out.append(f"Git branch: {data['branch']}")
+        out.append(f"Last commit: {commit['hash']} {commit['subject']}" if commit else "Last commit: none yet")
+        out.append(f"Dirty paths: {'unknown' if dirty is None else dirty}")
+    else:
+        out += ["Git branch: not a git repository", "Last commit: not a git repository",
+                "Dirty paths: not a git repository"]
+    if data["policy"]:
+        out.append("Policy: " + ", ".join(f"{k}={v}" for k, v in data["policy"].items()))
+    out += render_next_package(data["next"])
+    progress = data["progress"]
+    out.append("")
+    if progress["present"]:
+        out.append("--- .harness/PROGRESS.md ---")
+        out += progress["lines"]
+        if progress["cut_lines"]:
+            out.append(f"[{progress['cut_lines']} more line(s) cut; trim .harness/PROGRESS.md and move older "
+                       f"history to {PROGRESS_ARCHIVE_REL}]")
+    else:
+        out.append("No .harness/PROGRESS.md yet.")
+    if data["index"]:
+        out += ["", f"File map: {data['index']} (one line per path)"]
+    return "\n".join(clip(line) for line in out)
+
+
+def cmd_brief(args: argparse.Namespace) -> int:
+    if args.target:
+        start = Path(args.target).resolve()
+        root = start if (start / ".harness").is_dir() else None
+    else:
+        start = Path.cwd().resolve()
+        root = find_harness_root(start)
+    if root is None:
+        sys.stderr.write(f"Error: no .harness/ directory in {start}. Run bootstrap first, or pass --target.\n")
+        return 1
+    # Progress notes are UTF-8; a Windows console or pipe may default to a narrower encoding.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    data = collect_brief(root)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        print(render_brief(data))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Doctor helpers: context file sizes and untracked CLI caches
+# ---------------------------------------------------------------------------
+
+def context_size_check(root: Path, policy: dict[str, Any]) -> tuple[str, str, str]:
+    """Warn (never fail) when a file that sessions read at start has outgrown its limit."""
+    specs = (
+        (".harness/PROGRESS.md", "progress_max_lines", DEFAULT_PROGRESS_MAX_LINES,
+         f"move older history to {PROGRESS_ARCHIVE_REL}"),
+        (INDEX_REL, "index_max_lines", DEFAULT_INDEX_MAX_LINES, "keep one short line per path"),
+    )
+    problems: list[str] = []
+    for rel, key, default, hint in specs:
+        limit = line_limit(policy, key, default)
+        count = len(read_lines(root / rel))
+        if limit and count > limit:
+            problems.append(f"{rel} has {count} lines (limit {limit}, {key}); {hint}")
+    if problems:
+        return ("WARN", "context_size", "; ".join(problems))
+    return ("PASS", "context_size", "PROGRESS.md and INDEX.md are within their line limits")
+
+
+def untracked_cache_dirs(root: Path) -> list[str]:
+    """CLI cache and test-output directories at the root that git sees as untracked and not ignored."""
+    present = [name for name in CLI_CACHE_DIRS if (root / name).is_dir()]
+    if not present:
+        return []
+    listed = git_read(root, "ls-files", "--others", "--exclude-standard", "--directory",
+                      "--no-empty-directory", "--", *present)
+    if listed is None:
+        return []
+    untracked = set(listed.splitlines())
+    return [name for name in present if f"{name}/" in untracked]
+
+
+def untracked_caches_message(names: list[str]) -> str:
+    return (f"Untracked CLI cache or test output: {', '.join(f'{n}/' for n in names)}. "
+            "Add it to .gitignore so it is not committed by accident.")
 
 
 # ---------------------------------------------------------------------------
@@ -2907,6 +3151,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         record("PASS", "instruction_budget", f"{total_words}/{budget} always-loaded words ({breakdown})")
 
     record(*instruction_style_check(root))
+    record(*context_size_check(root, policy))
+    caches = untracked_cache_dirs(root)
+    if caches:
+        record("WARN", "untracked_caches", untracked_caches_message(caches))
+    else:
+        record("PASS", "untracked_caches", "No untracked CLI caches or test output at the repo root")
 
     # 8. Third-party skills must still match the content that was vetted and locked
     try:
@@ -3147,6 +3397,18 @@ def write_codeowners(target_dir: Path, owner: str, protected: list[str]) -> str:
     return "wrote .github/CODEOWNERS"
 
 
+def index_dir_lines(root: Path) -> str:
+    """One INDEX.md line per top-level directory of the project, with the description left to fill in."""
+    names: list[str] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name in INDEX_SKIP_DIRS:
+            continue
+        if git_read(root, "check-ignore", "-q", "--", entry.name) is not None:
+            continue
+        names.append(entry.name)
+    return "\n".join(f"- `{name}/` — " for name in names)
+
+
 def cmd_bootstrap(args: argparse.Namespace) -> int:
     if args.topology not in TOPOLOGIES:
         sys.stderr.write(f"Error: --topology must be solo, 3, 4, or 6 (got {args.topology!r})\n")
@@ -3245,6 +3507,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         "{{ENVIRONMENT_ADR}}": ENVIRONMENT_LOCAL_FIRST_ADR.replace("{{DATE}}", today) if environments == "local-first" else "",
     }
     replacements.update(topology_replacements(args.topology, domain_skills))
+    # Listed before anything is written, so only the project's own directories get a line
+    replacements["{{INDEX_DIR_LINES}}"] = index_dir_lines(target_dir)
 
     def render_template(src_rel: str, dst_rel: str) -> None:
         dst = target_dir / dst_rel
@@ -3274,6 +3538,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         render_template("REVIEW.md.tmpl", "REVIEW.md")
     else:
         print(f"Keeping existing file: {target_dir / 'REVIEW.md'}")
+    # The file map is filled in by the project too: same rule as REVIEW.md
+    if not (target_dir / INDEX_REL).is_file():
+        render_template("harness/INDEX.md.tmpl", INDEX_REL)
+    else:
+        print(f"Keeping existing file: {target_dir / INDEX_REL}")
 
     ci_note = ""
     if ci == "github":
@@ -3502,7 +3771,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     print("Harness Grill Upgrade")
     print(f"  Target:    {target_dir}")
     print(f"  Mode:      {'dry-run (no writes)' if args.dry_run else 'apply'}")
-    print("  Preserved: AGENTS.md, .harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY}.md, .harness/{TASKS,autonomy}.json, .harness/roles/*.md\n")
+    print("  Preserved: AGENTS.md, .harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY,INDEX}.md, .harness/{TASKS,autonomy}.json, .harness/roles/*.md\n")
 
     updated = 0
     for name in runtime_files:
@@ -3592,6 +3861,11 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
                                       encoding="utf-8", newline="\n")
             updated += 1
 
+    if not args.dry_run:
+        ensure_cache_ignored(target_dir)
+    if not (target_dir / INDEX_REL).is_file():
+        print(f"\nHint: {INDEX_REL} is missing. Ask your agent to write it, one `path — what lives there` line per path.")
+
     if args.dry_run:
         print(f"\nDry run complete ({updated} planned change(s)). Would run sync and smoke-test.")
         return 0
@@ -3661,6 +3935,7 @@ def run_project_suite(repo: Path) -> None:
         "scripts/harness/harness.ps1",
         "scripts/harness/validate-verdict.sh",
         "scripts/harness/next-task.sh",
+        "scripts/harness/brief.sh",
         "scripts/harness/doctor.sh",
     ]
     if "antigravity" in adapters:
@@ -4706,6 +4981,211 @@ def run_workflow_selftests(tmp_base: Path) -> None:
     print("PASS: next-task.sh is a runtime file (bash -n, upgrade, doctor) and allowed in Claude settings")
 
 
+def run_brief_selftests(tmp_base: Path) -> None:
+    """brief, the lazy INDEX.md, size limits, the scratch directory and untracked CLI caches."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, **overrides: Any) -> Path:
+        proj = tmp_base / name
+        ns: dict[str, Any] = dict(
+            target=str(proj), project=name, topology="solo", skills="none", autonomy="balanced", max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+        )
+        ns.update(overrides)
+        if cmd_bootstrap(argparse.Namespace(**ns)) != 0:
+            fail(f"bootstrap failed for brief fixture {name}")
+        return proj
+
+    def run(proj: Path, *sub_args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(proj / "scripts" / "harness" / "harness.py"), *sub_args], cwd=str(cwd) if cwd else None,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    def brief(proj: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return run(proj, "brief", "--target", str(proj), *extra)
+
+    def doctor_check(proj: Path, name: str) -> dict[str, str]:
+        out = json.loads(run(proj, "doctor", "--target", str(proj), "--json").stdout)["checks"]
+        return [c for c in out if c["check"] == name][0]
+
+    def set_policy(proj: Path, **changes: Any) -> None:
+        p = proj / ".harness" / "autonomy.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        for key, value in changes.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    # 1. brief on a fresh project
+    seeded = tmp_base / "br-fresh"
+    for d in ("src", "node_modules", "dist", ".hidden", "ignored-output"):
+        (seeded / d).mkdir(parents=True, exist_ok=True)
+    (seeded / ".gitignore").write_text("ignored-output/\n", encoding="utf-8")
+    proj = make("br-fresh")
+    git_c = lambda *a: run_capture(["git", "-C", str(proj), *a])  # noqa: E731
+    res = brief(proj)
+    if res.returncode != 0 or "Last commit: none yet" not in res.stdout:
+        fail(f"brief must work before the first commit: {res.stdout} {res.stderr}")
+    git_c("config", "user.name", "Test Runner")
+    git_c("config", "user.email", "test@example.com")
+    git_c("add", "-A")
+    git_c("commit", "-q", "-m", "chore: initial harness")
+    git_c("branch", "-M", "main")
+    res = brief(proj)
+    for token in ("Project: br-fresh", "Git branch: main", "chore: initial harness", "Dirty paths: 0",
+                  "profile=balanced", "task_loop=on", "Next package:", "T-001", "Task branch: feat/T-001",
+                  "--- .harness/PROGRESS.md ---", "Next Exact Step", "File map: .harness/INDEX.md"):
+        if token not in res.stdout:
+            fail(f"brief output lacks {token!r}: {res.stdout} {res.stderr}")
+    if "environment_strategy" in res.stdout:
+        fail("brief must leave out policy keys that are absent")
+    words = len(res.stdout.split())
+    if words > 600:
+        fail(f"brief on a fresh project is {words} words (limit 600)")
+    data = json.loads(brief(proj, "--json").stdout)
+    for key in ("project", "branch", "last_commit", "dirty_paths", "policy", "next", "progress", "index"):
+        if key not in data:
+            fail(f"brief --json lacks {key}")
+    if data["branch"] != "main" or data["next"]["branch"] != "feat/T-001" or data["index"] != ".harness/INDEX.md":
+        fail(f"brief --json values are wrong: {data}")
+    from_subdir = run(proj, "brief", cwd=proj / "src")
+    if from_subdir.returncode != 0 or "Project: br-fresh" not in from_subdir.stdout:
+        fail(f"brief without --target must use the current directory: {from_subdir.stderr}")
+    print(f"PASS: brief shows git state, policy, next package and progress in {words} words; --json has the same data")
+
+    # 2. PROGRESS.md and INDEX.md limits
+    progress = proj / ".harness" / "PROGRESS.md"
+    original = progress.read_text(encoding="utf-8")
+    progress.write_text("".join(f"line {i}\n" for i in range(1, 61)) + "x" * 500 + "\n", encoding="utf-8")
+    res = brief(proj)
+    if "line 45" not in res.stdout or "line 46" in res.stdout or "16 more line(s) cut; trim" not in res.stdout:
+        fail(f"brief must cut PROGRESS.md at progress_max_lines: {res.stdout}")
+    warned = doctor_check(proj, "context_size")
+    if warned["status"] != "WARN" or "PROGRESS_ARCHIVE.md" not in warned["detail"]:
+        fail(f"context_size must warn about a long PROGRESS.md: {warned}")
+    set_policy(proj, progress_max_lines=None)
+    if doctor_check(proj, "context_size")["status"] != "WARN":
+        fail("a policy without progress_max_lines must use the default")
+    set_policy(proj, progress_max_lines=0)
+    res = brief(proj)
+    if "line 60" not in res.stdout or "cut;" in res.stdout or doctor_check(proj, "context_size")["status"] != "PASS":
+        fail("progress_max_lines 0 must disable the limit")
+    if max(len(ln) for ln in res.stdout.splitlines()) > BRIEF_LINE_CHARS:
+        fail("brief must truncate long lines")
+    set_policy(proj, progress_max_lines=45)
+    progress.write_text(original, encoding="utf-8")
+    index = proj / ".harness" / "INDEX.md"
+    index_original = index.read_text(encoding="utf-8")
+    index.write_text(index_original + "\n".join(f"- `m{i}/` — x" for i in range(130)) + "\n", encoding="utf-8")
+    if doctor_check(proj, "context_size")["status"] != "WARN":
+        fail("context_size must warn about a long INDEX.md")
+    set_policy(proj, index_max_lines=0)
+    if doctor_check(proj, "context_size")["status"] != "PASS":
+        fail("index_max_lines 0 must disable the limit")
+    set_policy(proj, index_max_lines=120)
+    index.unlink()
+    if doctor_check(proj, "context_size")["status"] != "PASS" or "File map:" in brief(proj).stdout:
+        fail("a missing INDEX.md is not a warning and brief must not point to it")
+    print("PASS: progress_max_lines and index_max_lines cut brief output and warn in doctor; 0 disables them")
+
+    # 3. INDEX.md content and ownership
+    if "- `src/` — " not in index_original or "`scripts/harness/`" not in index_original or "{{" in index_original:
+        fail(f"INDEX.md is missing lines or unrendered: {index_original}")
+    for skipped in ("node_modules", "dist/", ".hidden", "ignored-output"):
+        if skipped in index_original:
+            fail(f"INDEX.md must not list {skipped}")
+    hint = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "upgrade", "--target", str(proj), "--dry-run"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if ".harness/INDEX.md is missing" not in hint.stdout or index.exists():
+        fail(f"upgrade must only hint about a missing INDEX.md: {hint.stdout}")
+    make("br-fresh", force=True)
+    if not index.is_file():
+        fail("bootstrap must create a missing INDEX.md")
+    index.write_text("CUSTOM_INDEX_LINE\n", encoding="utf-8")
+    make("br-fresh")
+    make("br-fresh", force=True)
+    run(proj, "sync", "--target", str(proj))
+    upgrade_ns = dict(target=str(proj), dry_run=False, update_skills=True, skip_smoke=True, migrate_to_skills=False)
+    if cmd_upgrade(argparse.Namespace(**upgrade_ns)) != 0 or index.read_text(encoding="utf-8") != "CUSTOM_INDEX_LINE\n":
+        fail("bootstrap, sync and upgrade must never overwrite an existing INDEX.md")
+    print("PASS: INDEX.md lists harness paths and project directories, and is never overwritten")
+
+    # 4. Failure modes
+    tasks = proj / ".harness" / "TASKS.json"
+    tasks.write_text("{not json", encoding="utf-8")
+    res = brief(proj)
+    if res.returncode != 0 or "Next package: error:" not in res.stdout or "--- .harness/PROGRESS.md ---" not in res.stdout:
+        fail(f"brief must survive a malformed TASKS.json: {res.returncode} {res.stdout} {res.stderr}")
+    if brief(proj, "--json").returncode != 0 or "error" not in json.loads(brief(proj, "--json").stdout)["next"]:
+        fail("brief --json must report the TASKS.json error")
+    bare = tmp_base / "br-bare"
+    bare.mkdir()
+    res = run(proj, "brief", "--target", str(bare))
+    if res.returncode != 1 or ".harness/" not in res.stderr:
+        fail(f"brief without .harness/ must exit 1 with a message: {res.returncode} {res.stderr}")
+    (bare / ".harness").mkdir()
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tmp_base))
+    res = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "brief", "--target", str(bare)], env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if res.returncode != 0 or "not a git repository" not in res.stdout:
+        fail(f"brief outside git must say so and exit 0: {res.stdout} {res.stderr}")
+    print("PASS: brief exits 1 without .harness/, and exits 0 on a malformed backlog or outside git")
+
+    # 5. Scratch directory and untracked CLI caches
+    ignore = (proj / ".harness" / ".gitignore").read_text(encoding="utf-8").splitlines()
+    if "scratch/" not in ignore or ".cache/" not in ignore:
+        fail(f".harness/.gitignore must list scratch/ and .cache/: {ignore}")
+    ensure_cache_ignored(proj)
+    if (proj / ".harness" / ".gitignore").read_text(encoding="utf-8").splitlines() != ignore:
+        fail("ensure_cache_ignored must be idempotent")
+    if doctor_check(proj, "untracked_caches")["status"] != "PASS":
+        fail("untracked_caches must pass without cache directories")
+    (proj / ".wrangler").mkdir()
+    (proj / ".wrangler" / "state.txt").write_text("x\n", encoding="utf-8")
+    got = doctor_check(proj, "untracked_caches")
+    if got["status"] != "WARN" or ".wrangler/" not in got["detail"]:
+        fail(f"an untracked .wrangler/ must warn: {got}")
+    if "WARN: Untracked CLI cache" not in run(proj, "verify", "--full", "--target", str(proj)).stdout:
+        fail("verify --full must warn about untracked CLI caches")
+    if "Untracked CLI cache" in run(proj, "verify", "--fast", "--target", str(proj)).stdout:
+        fail("only verify --full may warn about CLI caches")
+    with (proj / ".gitignore").open("a", encoding="utf-8") as fh:
+        fh.write(".wrangler/\n")
+    if doctor_check(proj, "untracked_caches")["status"] != "PASS":
+        fail("ignoring .wrangler/ must clear the warning")
+    print("PASS: .harness/scratch/ is ignored; untracked CLI caches warn in doctor and verify --full until ignored")
+
+    # 6. Runtime file, permissions and the always-loaded budget
+    wrapper = proj / "scripts" / "harness" / "brief.sh"
+    if not wrapper.is_file() or "brief.sh" not in RUNTIME_FILES:
+        fail("brief.sh must be a runtime file copied into projects")
+    # Same guard as verify: on Windows `bash` may be the WSL stub, which cannot read a Windows path.
+    if not is_windows() and shutil.which("bash"):
+        if run_capture(["bash", "-n", str(wrapper)]).returncode != 0:
+            fail("brief.sh must pass bash -n")
+        res = run_capture(["bash", str(wrapper), "--target", str(proj)])
+        if res.returncode != 0 or "Project: br-fresh" not in res.stdout:
+            fail(f"brief.sh must run the engine: {res.stderr}")
+    allow = json.loads((proj / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+    if "Bash(bash scripts/harness/brief.sh)" not in allow or "Bash(bash scripts/harness/brief.sh *)" not in allow:
+        fail("brief.sh must be allowed in generated Claude settings for balanced")
+    worst = 0
+    for topo in TOPOLOGIES:
+        full = make(f"br-budget-{topology_label(topo)}", topology=topo, skills="all", environments="local-first")
+        worst = max(worst, sum(measure_always_on_words(full).values()))
+    if worst > 760:
+        fail(f"worst-case always-loaded words must stay at or below 760, got {worst}")
+    print(f"PASS: brief.sh is a runtime file and allowed in Claude settings; worst-case budget {worst}/760 words")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -5014,6 +5494,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_verification_selftests(tmp_base)
             print("=== Self-test: task packages, next-task, task loop, documentation-only warning, environments ===")
             run_workflow_selftests(tmp_base)
+            print("=== Self-test: brief, lazy index, size limits, scratch and CLI caches ===")
+            run_brief_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -5148,6 +5630,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_nt.add_argument("--json", action="store_true")
     p_nt.add_argument("--owner", default="", help="Only consider tasks whose owner_role is ROLE")
     p_nt.set_defaults(func=cmd_next_task)
+
+    p_brief = sub.add_parser("brief", help="One-screen summary to start a session (read-only)")
+    p_brief.add_argument("--target", default="")
+    p_brief.add_argument("--json", action="store_true")
+    p_brief.set_defaults(func=cmd_brief)
 
     p_doc = sub.add_parser("doctor", help="Audit harness health, adapter drift, and OS compatibility")
     p_doc.add_argument("--target", default="")

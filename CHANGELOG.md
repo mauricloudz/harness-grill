@@ -2,6 +2,20 @@
 
 All notable changes to **Harness Grill** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **`brief`** (`scripts/harness/brief.sh`, read-only, `--target`, `--json`): one screen to start a session with branch, last commit, dirty paths, policy, the next task package and the top of `PROGRESS.md`. It is a runtime file and is allowed in the `balanced`/`high-local` Claude permissions.
+- **Lazy file map `.harness/INDEX.md`:** written by `bootstrap` with the harness paths and one line per top-level directory; project-owned, never overwritten. `upgrade` prints a hint when it is missing.
+- **Size limits:** policy keys `progress_max_lines` (default 45) and `index_max_lines` (default 120) with `doctor` check **`context_size`** (warning only; `0` disables).
+- **Scratch directory:** `.harness/scratch/` is git-ignored for throwaway QA scripts, screenshots and media.
+- **`untracked_caches`:** `doctor` and `verify --full` warn when `.cloudflare`, `.wrangler`, `.vercel`, `.netlify`, `playwright-report` or `test-results` is untracked and not ignored.
+
+### Changed
+- Sessions now start with `brief.sh` in `AGENTS.md`, the `task-execution` and `session-handoff` skills, the orchestrator role and the Cursor adapter, instead of reading git status, `PROGRESS.md` and `next-task` one by one.
+- `AGENTS.md` is shorter (tighter intro, Session Start, question rule and Map) and gains the scratch-files invariant.
+- `session-handoff` keeps `PROGRESS.md` within `progress_max_lines` and moves older history to `.harness/PROGRESS_ARCHIVE.md`.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added
