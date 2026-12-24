@@ -21,7 +21,8 @@ Enforced deterministically across Antigravity, Claude Code, and Codex:
 - Destructive SQL/database operations: `DROP TABLE`, `DROP DATABASE`, `TRUNCATE`, `supabase db reset --linked`.
 - Secret access/edits: `.env`, `.env.local`, `.env.production`, `.env.staging`, `*.pem`, `*.key`, `id_rsa` (`.env.example` is allowed).
 - Editing already-committed SQL migration files on `main` (always add a new migration file instead).
-- Git commit policy violations when configured in `.harness/autonomy.json`: AI co-authorship trailers (`Co-Authored-By:` for agents) or non-Conventional Commit messages.
+- Git commit policy violations when configured in `.harness/autonomy.json`: AI co-authorship trailers (`Co-Authored-By:` for agents) or non-Conventional Commit messages; the same attribution and `forbidden_deliverable_terms` in tag messages and `gh` titles, bodies and notes.
+- Staging or committing a path listed in `never_stage_paths`.
 
 ## 3. Mandatory Human-in-the-Loop (HITL) Gates
 Agents must pause and get explicit human confirmation (per **Asking the Human** in `AGENTS.md`) before:

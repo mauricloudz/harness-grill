@@ -52,7 +52,7 @@ La entrevista se adapta automáticamente al idioma en que escribas y avanza **un
 
 1. **Fase 1 — Grill de Idea & Planificación (`grill-me`):** Entrevista secuencial sobre negocio, alcance MVP vs fases futuras, arquitectura/stack, restricciones críticas y riesgos. Genera `.harness/SPEC.md` y un backlog atómico `.harness/TASKS.json` y solicita tu aprobación.
 2. **Fase 2 — Grill del Arnés Agnóstico:** Elige las **skills de dominio** del proyecto para el modelo por defecto `solo` (**un agente, muchas skills y un revisor independiente**: `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`; los equipos de `3`, `4` o `6` roles quedan como opción heredada), preservando siempre un **Senior Reviewer en contexto fresco, solo lectura y modelo de máximo razonamiento** como único subagente, integración opcional de [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail), política `P0/P1/P2` con tope de ciclos antes de escalar, flujo Git y pirámide de QA.
-3. **Fase 3 — Auditoría, Declaración de Autonomía & Preparación del Ambiente:** Audita tu entorno local (`git`, runtimes, CLIs), negocia permisos explícitos, hooks `PreToolUse`/`Stop`, denylist de comandos destructivos/secretos y compuertas HITL en `.harness/AUTONOMY.md` + `.harness/autonomy.json`, pregunta si el agente debe iniciar solo el siguiente paquete de tareas (`--task-loop`) y si desarrollar primero en local (`--environments`), pregunta qué rutas deciden qué pasa (`--protect`), qué es lo peor que puede causar un bug (`--review-failure`) y si añadir el workflow de GitHub y los code owners (`--ci github`, `--codeowner`), materializa **SSOT + Thin Adapters**, corre `smoke-test.sh` y deja el repo listo para `T-001`.
+3. **Fase 3 — Auditoría, Declaración de Autonomía & Preparación del Ambiente:** Audita tu entorno local (`git`, runtimes, CLIs), negocia permisos explícitos, hooks `PreToolUse`/`Stop`, denylist de comandos destructivos/secretos y compuertas HITL en `.harness/AUTONOMY.md` + `.harness/autonomy.json`, pregunta si el agente debe iniciar solo el siguiente paquete de tareas (`--task-loop`) y si desarrollar primero en local (`--environments`), pregunta qué rutas deciden qué pasa (`--protect`), qué es lo peor que puede causar un bug (`--review-failure`) y si añadir el workflow de GitHub y los code owners (`--ci github`, `--codeowner`), pregunta qué carpetas nunca se deben versionar (`--never-stage`), el formato de los commits (`--commit-format standard|short`) y el idioma de commits y pull requests (`--deliverable-language`), materializa **SSOT + Thin Adapters**, corre `smoke-test.sh` y deja el repo listo para `T-001`.
 
 ---
 
@@ -78,7 +78,7 @@ Edita solo la fuente única y las skills en `.agents/skills/`; después ejecuta 
 | `brief.sh [--target <dir>] [--json]` | Solo lectura. Una pantalla para empezar la sesión: rama, último commit, rutas modificadas, política, el siguiente paquete de tareas y el inicio de `PROGRESS.md`. El mapa de archivos `.harness/INDEX.md` se lee solo cuando hace falta, y el chequeo `context_size` de `doctor` avisa cuando `PROGRESS.md` o `INDEX.md` superan `progress_max_lines` (45) o `index_max_lines` (120) |
 | `next-task.sh [--json] [--owner <rol>]` | Solo lectura. Devuelve el siguiente paquete de tareas: sus tareas, la rama sugerida (`branch`), `stack_on` (la rama sobre la que apilar cuando una dependencia sigue en `review`) y si alguna tarea requiere aprobación humana (HITL). `--owner` limita a un `owner_role`. Si nada es elegible, explica por qué; falla con un `TASKS.json` mal formado, una dependencia desconocida o un ciclo |
 | `validate-verdict.sh [--append-debt]` | Valida el veredicto JSON del revisor; avisa si hay más de cinco hallazgos `P2`. Con `--append-debt`, un `APPROVE` válido registra sus hallazgos `P2` una sola vez bajo `## From reviews` en `.harness/TECH_DEBT.md` |
-| `skill-lock.sh add\|verify\|list\|remove` | Fija cada skill de terceros revisada en `.harness/skills.lock.json` (origen, versión, fecha y hash del contenido) y detecta cambios posteriores |
+| `skill-lock.sh scan\|add\|verify\|list\|remove` | `scan --path <dir>` (antes de instalar) o `--name <skill>` lista los archivos ejecutables y las líneas que conviene leer, sin ejecutar nada; no es un veredicto. `add` imprime el mismo informe y fija la skill en `.harness/skills.lock.json` (origen, versión, fecha y hash del contenido); `verify` detecta cambios posteriores |
 | `eval.sh start\|score\|clean` | Comparación A/B: crea dos copias de trabajo de git, con y sin una skill, y compara verificación, tamaño del cambio y veredictos del revisor en `.harness/evals/<id>/report.md`. La tarea la lanzas tú con el mismo prompt en ambas carpetas |
 | `mark-reviewed.sh --model <id>` | Registra el modelo y la fecha de la última revisión del harness en `.harness/harness.json` |
 
@@ -91,6 +91,8 @@ Las skills crecen con el proyecto: la skill `skillify` convierte tus correccione
 > Nuevo en v0.4.0.
 
 **La guarda falla cerrada.** Los lanzadores `.sh`/`.cmd`/`.ps1` buscan un Python 3 real (se descarta el stub `python3` de la Microsoft Store; `HARNESS_PYTHON` permite elegir uno). Si no hay ninguno, o la guarda termina con un código distinto de 0 o 2, la llamada a la herramienta se bloquea. `check-stop.sh` avisa y termina con 0 sin Python, para que un hook Stop roto no atrape al agente. La guarda también ve a través de `git -C <ruta>` y `git -c k=v`, y revisa los mensajes de commit pasados con `-F <archivo>`, `-F -`, `-m` repetido o un heredoc. Pide aprobación antes de editar los archivos de guardarraíles del harness (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), con herramientas de edición o escrituras de shell, y antes de comandos que descartan trabajo sin commitear: `git checkout -- <ruta>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
+
+**También revisa lo que se publica.** Con `allow_ai_coauthorship: false`, se deniegan los trailers de coautoría de IA y las líneas «generated with» en mensajes de commit, tag y merge y en los textos de `gh` (pull requests, issues, releases y API), incluidos los archivos de cuerpo y de notas. `git_policy.forbidden_deliverable_terms` lista palabras que no pueden aparecer en esos textos, `git_policy.commit_format: "short"` solo admite mensajes de commit de una línea y `never_stage_paths` impide que `git add` y `git commit` versionen carpetas privadas. Instalar una skill con el instalador `skills` siempre pide aprobación. El límite: la guarda ve los comandos de shell que ejecuta el agente, no los textos enviados con herramientas MCP de GitHub ni por una persona en una terminal.
 
 **Los perfiles de autonomía cambian lo que Claude Code pregunta.** `bootstrap --autonomy <perfil>` escribe `permission_preset` en `.harness/autonomy.json` y `sync` lo traduce a `.claude/settings.json`:
 
@@ -142,13 +144,15 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --protect 'tests/acceptance/**' \
   --review-failure "Totales incorrectos cobrados a un cliente" \
   --ci github --codeowner @acme/platform \
-  --task-loop on --environments local-first
+  --task-loop on --environments local-first \
+  --never-stage 'private/**' --commit-format short --deliverable-language Spanish
 
 # Diagnóstico y actualización no destructiva (preserva SPEC.md, TASKS.json y AUTONOMY.md; usa --update-skills para refrescar .agents/skills/)
 bash /ruta/a/tu-proyecto/scripts/harness/doctor.sh
 bash skills/harness-grill/scripts/upgrade-harness.sh --target /ruta/a/tu-proyecto --dry-run
 
-# Dentro del proyecto: fija una skill de terceros ya revisada y compara una skill en una tarea real
+# Dentro del proyecto: inspecciona una skill antes de instalarla, fíjala y compara una skill en una tarea real
+bash scripts/harness/skill-lock.sh scan --path /ruta/a/la/skill/descargada --source <owner>/<repo>
 bash scripts/harness/skill-lock.sh add --name <skill> --source <owner>/<repo> --ref <commit-o-tag>
 bash scripts/harness/eval.sh start --skill <skill> --task T-001
 

@@ -34,6 +34,11 @@ The guard (push policy, deny/ask patterns, stop hook) applies to every adapter. 
 | `stop_hook_verify` | `off` \| `cloud` \| `always` | Claude Code only: the Stop hook runs `verify --fast` when files changed and blocks while it fails (three tries, then it allows with a warning). `cloud` runs only when `CLAUDE_CODE_REMOTE=true`. Default when absent: `off`; `bootstrap --stop-verify` writes `cloud` unless told otherwise. Other hosts are unaffected (their hook timeouts are about 15 s). |
 | `stop_hook_verify_timeout_seconds` | number | Timeout for that run, default `480`. A timeout counts as a failure. |
 | `protected_paths` | list of globs | Gitignore-style globs (`**`, `*`, `?`) relative to the repo root for files that decide what passes, e.g. `tests/acceptance/**`. Write tools and shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`) on a match need human approval; Claude gets an `Edit(/<glob>)` ask rule. `bootstrap --protect` sets them. `REVIEW.md` and `.github/CODEOWNERS` are always protected. |
+| `never_stage_paths` | list of globs | Same glob dialect as `protected_paths`, for files that must never be versioned, e.g. `private/**`. The guard denies a `git add`/`git stage` that would stage a match (it asks git which files the pathspecs cover), and a `git commit` whose index, `-a` or pathspecs include one; deleting or untracking a match is allowed. `doctor` check `never_stage` warns about matches that are already tracked. `bootstrap --never-stage` sets them. Default `[]`. |
+| `git_policy.allow_ai_coauthorship` | boolean | With `false`, the guard denies AI co-author trailers and "generated with/by" lines in `git commit`, `git tag`/`merge` messages and in `gh pr create/edit/comment/review/merge`, `gh issue create/edit/comment`, `gh release create/edit` and `gh api`, including body and notes files. A `gh` body or notes file the guard cannot read is denied. |
+| `git_policy.forbidden_deliverable_terms` | list of strings | Literal, case-insensitive terms (word-bounded on letters and digits) that must not appear in the text of those same commands. Branch names, repository names and file paths are not checked. Default `[]`. |
+| `git_policy.commit_format` | `standard` \| `short` | `short`: the guard denies a commit message with more than one non-blank line. `bootstrap --commit-format`. Default `standard`. |
+| `git_policy.deliverable_language` | string | Language for commits, PR titles, bodies and comments; the `task-execution` skill follows it. Not enforced by the guard. `bootstrap --deliverable-language`. Default `""`. |
 | `task_branch_prefixes` | list | Default `["feat/", "fix/", "chore/", "docs/"]`; `bootstrap --branch-prefix tarea` (repeatable or comma-separated) appends `tarea/`. |
 | `task_loop` | `off` \| `on` | `on`: after a task the agent runs `scripts/harness/next-task.sh` and starts the returned package without asking; it stops only for a HITL gate, a design or scope decision, a review escalation, or when nothing is eligible. `off`: it reports the next package and waits. Default when absent: `off`; `bootstrap` writes `on` for `balanced` and `high-local`, `off` for `conservative` (`--task-loop on\|off` overrides). |
 | `docs_only_warning` | `warn` \| `off` | `verify --full` prints a `WARN:` (never changes the exit code) when the branch differs from `main`/`master` only in documentation (`*.md`, `*.mdx`, `*.txt`, `docs/**`, `.harness/**`). Default `warn`. |
@@ -42,6 +47,10 @@ The guard (push policy, deny/ask patterns, stop hook) applies to every adapter. 
 | `index_max_lines` | number | `doctor` `context_size` warns when `.harness/INDEX.md` is longer. Default `120` (also when absent); `0` disables. |
 
 `balanced` and `high-local` write `push_task_branches: allow`; `conservative` writes `ask`.
+
+### What the guard does not see
+
+These checks read the shell commands the agent runs, including inline code (`bash -c` and `-lc`, `sh`, `zsh`, `eval`, `npx -c`, `cmd /c`, `pwsh -Command`, text fed to a shell, `find -exec`) and argument lists sent by a host. When the guard cannot tell which files a `git add` takes (loops, `xargs`, `$(…)`, a pathspec file), it denies only if a matching file could be staged. `never_stage_paths` matches paths, not contents: a private file copied or moved elsewhere is no longer covered. Script files and git aliases are not read, nor are PowerShell `-EncodedCommand`, commands run on another host, or programs that call git or `gh` themselves. Text sent through GitHub MCP tools, or typed by a person in a terminal or in the web interface, is not checked. Text the guard cannot know in advance (an editor session, the output of another program) is not checked either, apart from unreadable `gh` body files, which are denied.
 
 ### `brief` (read-only)
 
@@ -85,4 +94,5 @@ Regardless of preset, agents pause and ask the human (one question at a time, pe
 2. Adding new paid services, external APIs, or unapproved runtime dependencies.
 3. Pushing `main` or other non-task branches (or any push under `push_task_branches: ask`), merging pull requests, deploying to production, or altering `.harness/SPEC.md` or `.harness/AUTONOMY.md`.
 4. Editing the harness guardrails (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`, and every `protected_paths` glob), by edit tools or by shell writes (redirections, `tee`, `sed -i`, `mv`/`cp`/`rm`, interpreter one-liners).
-5. Proceeding after hitting `max_review_cycles` (default: `3`) with unresolved `P0` or `P1` findings.
+5. Installing a third-party skill with the `skills` installer (`npx skills add` and equivalents). This one is built into the guard, so existing projects get it on upgrade.
+6. Proceeding after hitting `max_review_cycles` (default: `3`) with unresolved `P0` or `P1` findings.

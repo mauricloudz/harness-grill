@@ -15,7 +15,7 @@ Start with `bash scripts/harness/brief.sh`. Find files in `.harness/INDEX.md`, r
 - **Independent review before merge:** every task needs an `APPROVE` verdict from `senior-reviewer` (fresh context, read-only), validated by `scripts/harness/validate-verdict.sh`. `P0`/`P1` block, `P2` goes to `.harness/TECH_DEBT.md`, and after {{MAX_REVIEW_CYCLES}} cycles the human decides.
 - **Keep it small (`Ponytail` = `{{PONYTAIL_ENABLED}}`):** reuse what exists before adding abstractions or packages; never trade away validation, security, error handling, or accessibility.
 - **Scratch files:** throwaway QA scripts, screenshots and media go in `.harness/scratch/` (git-ignored), not the repo tree.
-- **Commits:** Conventional Commits in the author's voice, never with AI co-authorship trailers.
+- **Commits and PRs:** Conventional Commits in the author's voice, never with AI co-authorship trailers.
 - **Autonomy:** obey `.harness/AUTONOMY.md`; never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env*`, `*.pem`, `*.key`).
 - **Command form:** one command per call, no `cd … &&` prefix (use `-C`, `--prefix` or absolute paths); push with the full `git push origin <branch>`; change files with the edit tools, not `sed` or scripts. Permission rules match the command text, so other forms prompt the human.
 {{ENVIRONMENT_LINE}}

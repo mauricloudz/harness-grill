@@ -21,6 +21,10 @@ Read [references/topologies.md](./topologies.md) and [references/review-protocol
 4. **Git workflow & commit conventions:**
    - Branching: `feat/T-XXX` branches *(Recommended for sequential tasks — place first)* vs `git worktree` per parallel task.
    - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`) concise messages, and **zero AI co-authorship trailers** *(Recommended — place first)* vs custom policy.
+   - Commit format, as one question: `standard` (subject plus body when useful) *(Recommended — place first)* vs `short` (one line only; `--commit-format short`).
+   - Deliverable language, as one question: the language the user writes in *(Recommended — place first)*, English, or no rule (`--deliverable-language`).
+   - Ask whether any words or addresses must never appear in commits or pull requests (client names, internal hosts, tool names): `none` *(Recommended — place first)* vs a list, written to `git_policy.forbidden_deliverable_terms`.
+   - Ask which folders must never be versioned (private notes, client files, data exports), detected candidates first and `none` as an option; they become `--never-stage` globs (`never_stage_paths`).
 5. **QA verification pyramid:**
    - Confirm exact `--fast` checks (typecheck, lint, unit tests, migration/schema checks) and `--full` checks (production build, integration/Playwright E2E).
    - Ask how to run the app for real, and write the answers into the `verify` skill (`## Run it`: install, start, load test data; it must work from a fresh clone, headless, with test data only; plus known slow or flaky parts). Tests and typecheck can pass while the app does not start.
