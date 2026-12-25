@@ -82,6 +82,7 @@ flowchart LR
 - Presents an explicit **Autonomy & Guardrails Contract** (`conservative`, `balanced`, or `high-local`) and writes your approved rules into `.harness/AUTONOMY.md` + `.harness/autonomy.json`.
 - Asks whether the agent should start the next task package by itself (`--task-loop`) and whether to develop local-first (`--environments`).
 - Asks which paths decide what passes (`--protect`), the worst thing a bug can cause (`--review-failure`), and whether to add the GitHub workflow and code owners (`--ci github`, `--codeowner`).
+- Asks which folders must never be versioned (`--never-stage`), the commit format (`--commit-format standard|short`) and the language of commits and pull requests (`--deliverable-language`).
 - Materializes the SSOT + Thin Adapters structure and runs deterministic smoke tests before handing off directly to **`T-001`**.
 
 ---
@@ -112,7 +113,7 @@ The generated project ships commands to keep instructions lean and skills trustw
 | `brief.sh [--target <dir>] [--json]` | Read-only. One screen to start a session: branch, last commit, dirty paths, policy, the next task package and the top of `PROGRESS.md`. The file map `.harness/INDEX.md` is read only when needed, and `doctor` check `context_size` warns when `PROGRESS.md` or `INDEX.md` outgrows `progress_max_lines` (45) or `index_max_lines` (120) |
 | `next-task.sh [--json] [--owner <role>]` | Read-only. Returns the next task package to work on: its tasks, the suggested `branch`, `stack_on` (the branch to build on when a dependency is still in `review`), and whether a task needs human approval (HITL). `--owner` limits it to one `owner_role`. If nothing is eligible it says why; it fails on a malformed `TASKS.json`, an unknown dependency or a cycle |
 | `validate-verdict.sh [--append-debt]` | Validates the reviewer's JSON verdict; warns above five `P2` findings. With `--append-debt`, a valid `APPROVE` logs its `P2` findings once under `## From reviews` in `.harness/TECH_DEBT.md` |
-| `skill-lock.sh add\|verify\|list\|remove` | Pins each vetted third-party skill in `.harness/skills.lock.json` (source, ref, date, content hash) and detects later changes |
+| `skill-lock.sh scan\|add\|verify\|list\|remove` | `scan --path <dir>` (before installing) or `--name <skill>` lists executable files and lines worth reading, without running anything; it is not a verdict. `add` prints the same report and pins the skill in `.harness/skills.lock.json` (source, ref, date, content hash); `verify` detects later changes |
 | `eval.sh start\|score\|clean` | A/B test: creates two git worktrees (with and without a skill), then compares verification, change size, and review verdicts into `.harness/evals/<id>/report.md`. You run the same prompt in both folders |
 | `mark-reviewed.sh --model <id>` | Records the model and date of the last harness review in `.harness/harness.json` |
 | `sync-adapters.sh` | Regenerates every CLI adapter (and the `.claude/skills/` mirror) from the SSOT |
@@ -126,6 +127,8 @@ Skills grow with the project: the `skillify` skill turns your corrections and re
 > New in v0.4.0.
 
 **The guard fails closed.** The `.sh`/`.cmd`/`.ps1` launchers probe for a real Python 3 (the Windows Store `python3` stub is skipped; set `HARNESS_PYTHON` to pick one). If none is found, or the guard exits with anything other than 0 or 2, the tool call is blocked. `check-stop.sh` warns and exits 0 without Python, so a broken Stop hook cannot trap the agent. The guard also sees through `git -C <path>` and `git -c k=v`, and checks commit messages passed with `-F <file>`, `-F -`, repeated `-m` or a heredoc. It asks before edits to the harness guardrail files (`.harness/autonomy.json`, `.harness/claude-settings.extra.json`, `.claude/settings*.json`, `scripts/harness/**`, `REVIEW.md`, `.github/CODEOWNERS`), by edit tools or shell writes, and before commands that discard uncommitted work: `git checkout -- <path>` / `git checkout .`, `git restore`, `git stash drop|clear`, `git clean -f`.
+
+**It also checks what gets published.** With `allow_ai_coauthorship: false`, AI co-author trailers and "generated with" lines are denied in commit, tag and merge messages and in `gh` pull request, issue, release and API text, including body and notes files. `git_policy.forbidden_deliverable_terms` lists words that must not appear in that text, `git_policy.commit_format: "short"` allows one-line commit messages only, and `never_stage_paths` stops `git add` and `git commit` from versioning private folders. Installing a skill with the `skills` installer always asks first. The limit: the guard sees shell commands made through the agent, not text sent by GitHub MCP tools or by a person in a terminal.
 
 **Autonomy profiles change what Claude Code asks.** `bootstrap --autonomy <profile>` writes `permission_preset` to `.harness/autonomy.json`, and `sync` renders it into `.claude/settings.json`:
 
@@ -170,14 +173,16 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
   --stop-verify cloud --protect 'tests/acceptance/**' \
   --review-failure "Wrong totals charged to a customer" \
   --ci github --codeowner @acme/platform \
-  --task-loop on --environments local-first
+  --task-loop on --environments local-first \
+  --never-stage 'private/**' --commit-format short --deliverable-language English
 
 cd /path/to/your-project
 bash scripts/harness/doctor.sh
 bash scripts/harness/smoke-test.sh
 bash scripts/harness/verify.sh --fast
 
-# Pin a vetted third-party skill, and A/B a skill on a real task
+# Inspect a third-party skill before installing it, pin it, and A/B a skill on a real task
+bash scripts/harness/skill-lock.sh scan --path /path/to/downloaded/skill --source <owner>/<repo>
 bash scripts/harness/skill-lock.sh add --name <skill> --source <owner>/<repo> --ref <commit-or-tag>
 bash scripts/harness/eval.sh start --skill <skill> --task T-001
 

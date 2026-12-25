@@ -6,6 +6,7 @@
   "stop_hook_verify": "{{STOP_HOOK_VERIFY}}",
   "stop_hook_verify_timeout_seconds": 480,
   "protected_paths": {{PROTECTED_PATHS_JSON}},
+  "never_stage_paths": {{NEVER_STAGE_PATHS_JSON}},
   "permission_preset": "{{PERMISSION_PRESET}}",
   "push_task_branches": "{{PUSH_TASK_BRANCHES}}",
   "task_branch_prefixes": {{TASK_BRANCH_PREFIXES_JSON}},
@@ -56,6 +57,9 @@
   ],
   "git_policy": {
     "conventional_commits": true,
-    "allow_ai_coauthorship": false
+    "allow_ai_coauthorship": false,
+    "commit_format": "{{COMMIT_FORMAT}}",
+    "deliverable_language": {{DELIVERABLE_LANGUAGE_JSON}},
+    "forbidden_deliverable_terms": []
   }
 }

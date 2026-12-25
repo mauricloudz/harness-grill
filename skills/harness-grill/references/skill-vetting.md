@@ -10,7 +10,15 @@ A skill is instructions plus, often, code that the agent will run with the user'
 
 ## 2. Inspect Before Installing
 
-Read the skill's repository at a specific commit (do not run its installer yet) and check:
+Check the skill's current name in its repository first: skills get renamed, and the old name fails to install.
+
+Read the skill's repository at a specific commit (do not run its installer yet). Put a clone or download of it in its own empty folder and scan it:
+
+```bash
+bash scripts/harness/skill-lock.sh scan --path <folder-of-the-skill> --source <owner>/<repo>
+```
+
+The scan only reads files. It lists executable files and lines worth reading; it is not a verdict, and an empty report does not mean the skill is safe. Then check:
 
 | Check | Reject or escalate when |
 | :--- | :--- |
@@ -24,13 +32,23 @@ Read the skill's repository at a specific commit (do not run its installer yet) 
 
 Any hit in **Instructions**, **Secrets**, or **Permissions** is a rejection. Other hits need the user's decision.
 
+### Judging scanner findings
+
+A scanner matches text, so some findings are false positives. For each one, answer three questions:
+
+1. **Where is it?** A documentation example and an executable file differ, although the agent may still run an example.
+2. **What would it do if run?** Read the whole line and what surrounds it, not only the match.
+3. **Does the skill's purpose need it?** A deployment skill reading its own environment file is expected; a styling skill reading `~/.ssh` is not.
+
+If any answer is unclear, show the line to the user.
+
 ## 3. Decide With the User
 
 Present each shortlisted skill in one question: what it adds, what was checked, anything unusual, with your recommendation first. Installing a third-party skill is always a HITL gate.
 
 ## 4. Install, Adapt, and Pin
 
-1. Install at the vetted commit or tag (for example `npx skills add <owner>/<repo> --skill <name>`), into `.agents/skills/<name>/`.
+1. Install at the vetted commit or tag (for example `npx skills add <owner>/<repo> --skill <name>`), into `.agents/skills/<name>/`. Do not pass `-y`: it installs even when the installer's scanners flag High or Critical. The guard asks for approval before this command runs.
 2. Confirm the installed files match what was inspected, then adapt the skill to the project (paths, commands, conventions) and trim what does not apply.
 3. Pin it **after adapting**, so the lock reflects what the project actually runs:
 

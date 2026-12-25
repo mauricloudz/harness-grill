@@ -67,6 +67,9 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
   --adapters "antigravity,claude,codex" \
   --stop-verify "<cloud|always|off>" \
   --protect "<comma-separated globs, e.g. tests/acceptance/**>" \
+  --never-stage "<globs never to version, e.g. private/**, optional>" \
+  --commit-format "<standard|short>" \
+  --deliverable-language "<language, optional>" \
   --review-failure "<worst thing a bug can cause here>" \
   --ci "<github|none>" \
   --codeowner "<@org/team, optional>"
@@ -77,6 +80,7 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
 
 Then populate the project-specific content agreed in Phases 1–3:
 - Fill `.harness/SPEC.md`, `.harness/TASKS.json`, `.harness/AUTONOMY.md`, `.harness/autonomy.json`, `.harness/PROGRESS.md`, `.harness/DECISIONS.md`, and project-specific domain checks in `.harness/roles/06-senior-reviewer.md` and `.harness/contracts/review-verdict.schema.json`.
+- Add the forbidden terms agreed in Phase 2, if any, to `git_policy.forbidden_deliverable_terms` in `.harness/autonomy.json` (there is no bootstrap flag).
 - Fill the blank descriptions in `.harness/INDEX.md` (one `path — what lives there` line per path). Sessions start with `bash scripts/harness/brief.sh` and use this file to find code. It is project-owned: `bootstrap`, `sync` and `upgrade` never overwrite it.
 - Fill the knowledge skills in `.agents/skills/` with what Phase 1 and 2 established: `project-knowledge` ("Facts Worth Knowing"), `glossary` ("Domain Terms"), `verify` (how to run the app and show evidence), and `design-system` when selected. Check that `REVIEW.md` has a real failure definition instead of the `TODO`. They are project-owned: `upgrade-harness --update-skills` never overwrites them.
 - If the user chose `DietrichGebert/ponytail`, install it into the project (e.g. `npx skills add DietrichGebert/ponytail --skill ponytail -y` inside the target repo, or vendor into `.agents/skills/ponytail/SKILL.md` if offline).
