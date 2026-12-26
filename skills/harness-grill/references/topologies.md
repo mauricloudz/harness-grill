@@ -14,7 +14,7 @@ Every Harness Grill topology follows **least privilege** and enforces one hard i
 | :--- | :--- | :--- |
 | Main agent | The CLI session, guided by `AGENTS.md` + `task-execution` | One general agent already covers every domain; fewer handoffs, no lost context |
 | Core skills | `task-execution`, `senior-review`, `session-handoff` | Lifecycle runbooks |
-| Domain skills (`--skills`) | `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus any project-specific skill | Project expertise, loaded only when relevant |
+| Domain skills (`--skills`) | `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus any project-specific skill; optional project-owned `design-system` and `deploy-verify` | Project expertise, loaded only when relevant |
 | `senior-reviewer` | The **only** subagent (`.harness/roles/06-senior-reviewer.md`) | Isolation: fresh context, read-only, highest reasoning tier |
 
 Rules of thumb:

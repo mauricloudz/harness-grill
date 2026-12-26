@@ -43,7 +43,7 @@ CORE_PROJECT_SKILLS = ("task-execution", "senior-review", "session-handoff", "sk
 # Knowledge skills hold project-owned content: rendered once at bootstrap, never refreshed by upgrade.
 KNOWLEDGE_PROJECT_SKILLS = ("project-knowledge", "glossary", "verify")
 DOMAIN_PROJECT_SKILLS = ("frontend-ui", "backend-db", "ai-integrations", "e2e-verify")
-OPTIONAL_KNOWLEDGE_SKILLS = ("design-system",)
+OPTIONAL_KNOWLEDGE_SKILLS = ("design-system", "deploy-verify")
 SELECTABLE_PROJECT_SKILLS = DOMAIN_PROJECT_SKILLS + OPTIONAL_KNOWLEDGE_SKILLS
 TOPOLOGIES = ("solo", "3", "4", "6")
 DEFAULT_INSTRUCTION_BUDGET_WORDS = 800
@@ -469,23 +469,33 @@ def with_args(base: str) -> list[str]:
     return [f"Bash({base})", f"Bash({base} *)"]
 
 
+# "deploy" as a whole part of a script, target or file name: deploy, cf:deploy, deploy:prod, web-deploy
+_DEPLOY_NAME_RE = re.compile(r"(?:^|[:_./-])deploy(?:$|[:_.-])", re.IGNORECASE)
+
+
+def package_scripts(root: Path) -> tuple[str, dict[str, Any]]:
+    """(package manager, scripts) of the project's package.json; no scripts when there is none."""
+    if (root / "pnpm-lock.yaml").is_file():
+        pm = "pnpm"
+    elif (root / "yarn.lock").is_file():
+        pm = "yarn"
+    elif (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
+        pm = "bun"
+    else:
+        pm = "npm"
+    try:
+        pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pkg = {}
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) else {}
+    return pm, scripts
+
+
 def detect_stack_allow_rules(root: Path, preset: str) -> list[str]:
     """Check/test/build command rules for the stacks detected from files in the project root."""
     rules: list[str] = []
     if (root / "package.json").is_file():
-        if (root / "pnpm-lock.yaml").is_file():
-            pm = "pnpm"
-        elif (root / "yarn.lock").is_file():
-            pm = "yarn"
-        elif (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
-            pm = "bun"
-        else:
-            pm = "npm"
-        try:
-            pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pkg = {}
-        scripts = pkg.get("scripts") if isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) else {}
+        pm, scripts = package_scripts(root)
         for name in ("test", "lint", "typecheck", "build", "format", "check"):
             if name in scripts:
                 rules += with_args(f"{pm} run {name}")
@@ -538,6 +548,11 @@ def build_claude_permissions(root: Path, policy: dict[str, Any]) -> dict[str, An
         for script in ("verify", "doctor", "smoke-test", "validate-verdict", "sync-adapters", "next-task", "brief"):
             allow += with_args(f"bash scripts/harness/{script}.sh")
         allow += detect_stack_allow_rules(root, preset)
+        # ask outranks allow, so `<pm> run *` cannot run a deploy script without a prompt
+        pm, scripts = package_scripts(root)
+        for name in scripts:
+            if _DEPLOY_NAME_RE.search(name) and not set(name) & set("()*\r\n"):
+                ask += with_args(f"{pm} run {name}")
         if str(policy.get("push_task_branches")) == "allow":
             for prefix in effective_branch_prefixes(policy):
                 allow += [f"Bash(git push origin {prefix}*)", f"Bash(git push -u origin {prefix}*)"]
@@ -2225,6 +2240,23 @@ def check_never_stage(contexts: list[ShellContext], repo_root: Path, globs: list
 
 # ---- Third-party skill installers
 
+def runner_package(program: str, rest: list[str]) -> tuple[str, list[str]] | None:
+    """(package without its version, remaining words) run through npx, bunx, `dlx`, `npm exec` or `bun x`."""
+    if program in ("pnpm", "yarn") and rest[:1] == ["dlx"]:
+        rest = rest[1:]
+    elif program == "npm" and rest[:1] in (["exec"], ["x"]):
+        rest = rest[1:]
+    elif program == "bun" and rest[:1] == ["x"]:
+        rest = rest[1:]
+    elif program not in ("npx", "bunx"):
+        return None
+    while rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] in ("-p", "--package") else rest[1:]
+    if not rest:
+        return None
+    return rest[0][:1] + rest[0][1:].split("@")[0], rest[1:]
+
+
 def skills_installer_reason(contexts: list[ShellContext]) -> str | None:
     """Reason to ask before the `skills` installer CLI runs, or None."""
     for ctx in contexts:
@@ -2235,19 +2267,10 @@ def skills_installer_reason(contexts: list[ShellContext]) -> str | None:
         if ctx.program == "skills":
             package = "skills"
         else:
-            if ctx.program in ("pnpm", "yarn") and rest[:1] == ["dlx"]:
-                rest = rest[1:]
-            elif ctx.program == "npm" and rest[:1] in (["exec"], ["x"]):
-                rest = rest[1:]
-            elif ctx.program == "bun" and rest[:1] == ["x"]:
-                rest = rest[1:]
-            elif ctx.program not in ("npx", "bunx"):
+            found = runner_package(ctx.program, rest)
+            if not found:
                 continue
-            while rest and rest[0].startswith("-"):
-                rest = rest[2:] if rest[0] in ("-p", "--package") else rest[1:]
-            if not rest:
-                continue
-            package, rest = rest[0].split("@")[0], rest[1:]
+            package, rest = found
         if package not in ("skills", "add-skill") or {"--help", "-h"} & set(rest):
             continue
         sub = next((a for a in rest if not a.startswith("-")), "")
@@ -2522,6 +2545,167 @@ def command_text(value: Any) -> str | None:
     return shlex.join(value)
 
 
+# ---- Deploys
+# kubectl and helm are left out on purpose: they are mostly used against local clusters.
+
+_PROVIDER_DEPLOY_VERBS: dict[str, tuple[str, ...]] = {
+    "wrangler": ("deploy", "publish", "rollback"),
+    "vercel": ("deploy", "promote", "rollback", "redeploy"),
+    "vc": ("deploy", "promote", "rollback", "redeploy"),
+    **{name: ("deploy",) for name in
+       ("netlify", "fly", "flyctl", "serverless", "sls", "sst", "cdk", "eb", "supabase", "convex", "gcloud")},
+    "firebase": ("deploy", "hosting:channel:deploy"),
+    "railway": ("up", "deploy", "redeploy"),
+    "terraform": ("apply", "destroy"),
+    "tofu": ("apply", "destroy"),
+    "pulumi": ("up", "destroy"),
+}
+_PROVIDER_PACKAGES = {"netlify-cli": "netlify", "firebase-tools": "firebase", "@railway/cli": "railway"}
+_PROVIDER_VALUE_FLAGS = frozenset((
+    "--project", "--config", "-c", "--env", "-e", "--account", "--region", "--token", "--scope", "--cwd", "--name",
+    "--profile", "--stack", "--app", "-a", "--configuration",
+))
+# `vercel <one of these> --prod` reads or builds, it does not deploy
+_VERCEL_OTHER = frozenset((
+    "alias", "build", "certs", "dev", "dns", "domains", "env", "git", "inspect", "link", "list", "login", "logs",
+    "ls", "project", "projects", "pull", "secrets", "switch", "teams", "whoami",
+))
+_PM_VALUE_FLAGS = {
+    "npm": ("--prefix", "-C", "-w", "--workspace"),
+    "pnpm": ("-C", "--dir", "--filter", "-F"),
+    "yarn": ("--cwd",),
+    "bun": ("--cwd", "--filter", "-F"),
+}
+_TARGET_VALUE_FLAGS = {
+    "make": ("-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile"),
+    "just": ("-f", "--justfile", "-d", "--working-directory"),
+    "task": ("-d", "--dir", "-t", "--taskfile"),
+}
+
+
+def positional_words(words: list[str], value_flags: tuple[str, ...] | frozenset[str]) -> list[str]:
+    """Words that are neither options nor the value of one of `value_flags`."""
+    out: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word.startswith("-"):
+            skip = word in value_flags
+        else:
+            out.append(word)
+    return out
+
+
+def deploy_file(path: str) -> bool:
+    return bool(_DEPLOY_NAME_RE.search(re.split(r"[/\\]", path)[-1]))
+
+
+def interpreted_script(ctx: ShellContext) -> str:
+    """The script file an interpreter runs, or '' for inline code, modules and syntax checks."""
+    args = ctx.args
+    if args[0] in ("source", "."):
+        return args[1] if len(args) > 1 else ""
+    if ctx.program in _POSIX_SHELLS:
+        inline, i = shell_script_index(args)
+        syntax_only = any(a.startswith("-") and not a.startswith("--") and "n" in a for a in args[1:i])
+        return "" if inline or syntax_only or i >= len(args) else args[i]
+    if ctx.program in ("node", "python", "python3"):
+        stop = ("-c", "-m") if ctx.program != "node" else ("-e", "--eval", "-p", "--print", "-c", "--check", "--test")
+        skip = False
+        for arg in args[1:]:
+            if skip:
+                skip = False
+            elif arg in stop:
+                return ""
+            elif arg.startswith("-"):
+                skip = arg in ("-r", "--require", "--import", "--loader", "-W", "-X")
+            else:
+                return arg
+    if ctx.program == "pwsh":
+        skip = False
+        for arg in args[1:]:
+            flag = arg.lower()
+            if skip:
+                skip = False
+            elif flag.startswith("-"):
+                if len(flag) > 1 and "-command".startswith(flag):
+                    return ""  # inline code, read as such
+                skip = flag in ("-executionpolicy", "-ep", "-workingdirectory", "-wd")
+            else:
+                return arg
+    return ""
+
+
+def provider_deploys(name: str, rest: list[str]) -> bool:
+    if {"--dry-run", "--dry-run=true"} & set(rest):
+        return False
+    words = [w.lower() for w in positional_words(rest, _PROVIDER_VALUE_FLAGS)]
+    verbs = _PROVIDER_DEPLOY_VERBS[name]
+    if name in ("vercel", "vc"):
+        if {"--version", "-v"} & set(rest) or (words and words[0] in _VERCEL_OTHER):
+            return False
+        # a bare `vercel`, or one followed by a directory, deploys
+        if not words or words[0].startswith(".") or "/" in words[0] or {"--prod", "--production"} & set(rest):
+            return True
+    return any(w in verbs for w in words[:3])
+
+
+def command_deploys(ctx: ShellContext) -> bool:
+    args, program = ctx.args, ctx.program
+    if not args or {"--help", "-h"} & set(args):
+        return False
+    rest = args[1:]
+    if program in _PM_VALUE_FLAGS:
+        flags = _PM_VALUE_FLAGS[program]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in flags else rest[1:]
+        if program == "yarn" and rest[:1] == ["workspace"]:
+            rest = rest[2:]
+    runner = runner_package(program, rest)
+    if runner:
+        package, rest = runner
+        name = _PROVIDER_PACKAGES.get(package, package)
+        return name in _PROVIDER_DEPLOY_VERBS and provider_deploys(name, rest)
+    if program in _PM_VALUE_FLAGS:
+        if rest[:1] in (["run"], ["run-script"]):
+            names = positional_words(rest[1:], flags)
+            return bool(names) and bool(_DEPLOY_NAME_RE.search(names[0]))
+        if program == "npm" or not rest:
+            return False
+        # pnpm, yarn and bun also run a script, or an installed CLI, by its bare name
+        if rest[0] == "exec":
+            rest = rest[1:]
+        if rest and rest[0] in _PROVIDER_DEPLOY_VERBS:
+            return provider_deploys(rest[0], rest[1:])
+        return bool(rest) and bool(_DEPLOY_NAME_RE.search(rest[0]))
+    if program in _PROVIDER_DEPLOY_VERBS:
+        return provider_deploys(program, rest)
+    if program in _TARGET_VALUE_FLAGS:
+        targets = positional_words(rest, _TARGET_VALUE_FLAGS[program])
+        return any("=" not in t and _DEPLOY_NAME_RE.search(t) for t in targets)
+    if program == "gh":
+        words = positional_words(rest, ("-R", "--repo", "-r", "--ref", "-f", "-F", "--field", "--raw-field"))
+        return words[:2] == ["workflow", "run"] and len(words) > 2 and bool(
+            _DEPLOY_NAME_RE.search(words[2].replace(" ", "-")))
+    script = interpreted_script(ctx)
+    if script:
+        return deploy_file(script)
+    # a file run directly: named with a path or a script extension
+    direct = re.search(r"[/\\]|\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|bat|cmd)$", args[0], re.IGNORECASE)
+    return bool(direct) and deploy_file(args[0])
+
+
+def deploy_reason(contexts: list[ShellContext]) -> str | None:
+    """Reason to ask before a command that deploys, or None."""
+    if not any(command_deploys(ctx) for ctx in contexts):
+        return None
+    return (
+        "Deploying needs the owner's approval per .harness/AUTONOMY.md. Check the account, the project and the "
+        "commit first."
+    )
+
+
 def cmd_guard(args: argparse.Namespace) -> int:
     raw = sys.stdin.read().strip()
     try:
@@ -2685,6 +2869,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
             if not denial and globs:
                 denial = check_never_stage(contexts, repo_root, globs)
             installer = skills_installer_reason(contexts)
+            deploy = deploy_reason(contexts)
         except Exception as exc:  # never crash the hook; a human decides when the command cannot be read
             return emit("ask", f"The guard could not analyze this command ({type(exc).__name__}); please review it.")
         if denial:
@@ -2697,6 +2882,8 @@ def cmd_guard(args: argparse.Namespace) -> int:
             return emit("ask", PROTECTED_PATH_REASON)
         if installer:
             return emit("ask", installer)
+        if deploy:
+            return emit("ask", deploy)
 
         if (
             policy.get("push_task_branches") == "allow"
@@ -4592,10 +4779,10 @@ def topology_replacements(topology: str, domain_skills: list[str]) -> dict[str, 
         return {
             "{{OPERATING_MODEL}}": (
                 "## Operating Model (One Agent, Many Skills)\n\n"
-                "Do the work yourself in the main session, loading the project skills that match the files you "
-                "touch. Never create or delegate to specialist subagents; capture new expertise as a skill. "
-                "The only subagent is **`senior-reviewer`**, kept for isolation (fresh context, read-only), not "
-                "expertise. For parallel work, run more sessions of this same agent in separate `git worktree`s."
+                "Do the work yourself, loading the project skills that match the files you touch; capture new "
+                "expertise as a skill. Never create or delegate to specialist subagents: the only one is "
+                "**`senior-reviewer`**, for isolation (fresh context, read-only). Parallel work runs in separate "
+                "`git worktree` sessions."
             ),
             "{{ROLES_MAP_LINE}}": "- **Subagents (`solo` topology):** only `senior-reviewer` (`.harness/roles/06-senior-reviewer.md`)",
             "{{PROJECT_SKILLS_LINE}}": skills_line,
@@ -4654,8 +4841,8 @@ def task_loop_line(mode: str) -> str:
 
 
 ENVIRONMENT_LOCAL_FIRST_LINE = (
-    "- **Environments:** local first. Use local emulators and test data; paid cloud "
-    "resources need the owner's approval, because they cost money."
+    "- **Environments:** local first. Use emulators and test data; paid cloud "
+    "resources need the owner's approval."
 )
 ENVIRONMENT_LOCAL_FIRST_ADR = (
     "\n## ADR-002 — Local-first environments ({{DATE}})\n"
@@ -4851,6 +5038,14 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8", newline="\n")
 
+    agents_kept = (target_dir / "AGENTS.md").is_file() and not args.force
+
+    def copy_owned(src: Path, dst: Path) -> None:
+        if dst.is_file() and not args.force:
+            print(f"Skipping existing file (use --force to overwrite): {dst}")
+            return
+        shutil.copy2(src, dst)
+
     render_template("AGENTS.md.tmpl", "AGENTS.md")
     render_template("harness/SPEC.md.tmpl", ".harness/SPEC.md")
     render_template("harness/TASKS.json.tmpl", ".harness/TASKS.json")
@@ -4886,7 +5081,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
 
     contracts_dst = target_dir / ".harness" / "contracts" / "review-verdict.schema.json"
     contracts_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(templates_dir / "harness" / "contracts" / "review-verdict.schema.json", contracts_dst)
+    copy_owned(templates_dir / "harness" / "contracts" / "review-verdict.schema.json", contracts_dst)
 
     roles_dst = target_dir / ".harness" / "roles"
     roles_dst.mkdir(parents=True, exist_ok=True)
@@ -4908,7 +5103,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         ],
     }
     for rf in role_map[args.topology]:
-        shutil.copy2(templates_dir / "harness" / "roles" / rf, roles_dst / rf)
+        copy_owned(templates_dir / "harness" / "roles" / rf, roles_dst / rf)
 
     for skill_name in list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + domain_skills:
         render_template(
@@ -4951,10 +5146,18 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         print("    2. Require the status check named `harness-verify` before merging.")
         print("    3. Require review from code owners" + (" (skip this if you work alone)." if not codeowner else "."))
         print("    4. Include administrators in these rules.")
+        print("  Note: branch protection, rulesets and code owners work in public repositories on GitHub Free; private "
+              "ones need Pro, Team or Enterprise. Without protection, harness-verify still reports on each PR but does "
+              "not block the merge.")
     if is_windows():
         print("  Next step: scripts\\harness\\harness.cmd smoke-test && scripts\\harness\\harness.cmd verify --fast")
     else:
         print("  Next step: bash scripts/harness/smoke-test.sh && bash scripts/harness/verify.sh --fast")
+    if agents_kept:
+        agents_text = (target_dir / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
+        unlisted = [name for name in domain_skills if f"`{name}`" not in agents_text]
+        if unlisted:
+            print(f"  AGENTS.md was kept: add these to its \"Project Skills\" line: {', '.join(unlisted)}")
     return 0
 
 
@@ -5173,6 +5376,10 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         verify_dst = target_dir / ".agents" / "skills" / "verify" / "SKILL.md"
         if verify_dst.is_file():
             print("  [kept] .agents/skills/verify/SKILL.md already exists")
+            verify_text = verify_dst.read_text(encoding="utf-8", errors="replace")
+            if not re.search(r"^## For UI changes[ \t]*$", verify_text, flags=re.MULTILINE):
+                print("  Hint: the verify skill has no '## For UI changes' section; your agent can add it from "
+                      f"{templates_dir / 'project-skills' / 'verify' / 'SKILL.md.tmpl'}")
         else:
             print(f"  [{'would add' if args.dry_run else 'added'}] .agents/skills/verify/SKILL.md")
             if not args.dry_run:
@@ -6924,6 +7131,198 @@ def run_deliverable_selftests(tmp_base: Path) -> None:
     print("PASS: an autonomy.json without the new keys behaves as before")
 
 
+def run_visual_deploy_selftests(tmp_base: Path) -> None:
+    """deploy-verify, the UI checklist in verify and e2e-verify, the judgment bullet and the GitHub plan note."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def engine(*sub_args: str) -> str:
+        res = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), *sub_args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            fail(f"{sub_args} failed: {res.stdout} {res.stderr}")
+        return res.stdout
+
+    def make(name: str, *extra: str) -> Path:
+        proj = tmp_base / name
+        engine("bootstrap", "--target", str(proj), "--project", name, *extra)
+        return proj
+
+    def read(proj: Path, rel: str) -> str:
+        return (proj / rel).read_text(encoding="utf-8")
+
+    def skill(name: str, base: str = ".agents") -> str:
+        return f"{base}/skills/{name}/SKILL.md"
+
+    # 1. deploy-verify is optional
+    every = make("vd-all", "--skills", "all")
+    only = make("vd-only", "--skills", "deploy-verify")
+    plain = make("vd-plain")
+    for proj in (every, only):
+        for base in (".agents", ".claude"):
+            text = read(proj, skill("deploy-verify", base))
+            words = skill_description(text)
+            if "{{" in text or "Use when" not in words or len(words.split()) > 30:
+                fail(f"deploy-verify is unrendered or its description is wrong: {words}")
+            if "keep_last_n" not in text or "keep_latest_only" not in text:
+                fail("deploy-verify must offer both retention policies")
+    if (plain / skill("deploy-verify")).exists() or "deploy-verify" in read(plain, "AGENTS.md"):
+        fail("a default bootstrap must not include deploy-verify")
+    print("PASS: deploy-verify renders with --skills all or by name, and not by default")
+
+    # 2. it is project-owned
+    owned = only / skill("deploy-verify")
+    owned.write_text(read(only, skill("deploy-verify")) + "OWNER_TARGET\n", encoding="utf-8")
+    for proj in (only, plain):
+        engine("upgrade", "--target", str(proj), "--update-skills", "--skip-smoke")
+    if "OWNER_TARGET" not in read(only, skill("deploy-verify")) or (plain / skill("deploy-verify")).exists():
+        fail("upgrade --update-skills must keep an edited deploy-verify and not add a missing one")
+    print("PASS: upgrade keeps an edited deploy-verify and does not add it")
+
+    # 3. screen sizes, and the hint for a verify skill from before the section
+    for name in ("verify", "e2e-verify"):
+        text = read(every, skill(name))
+        if "1280\u00d7800" not in text or "390\u00d7844" not in text:
+            fail(f"{name} must name both screen sizes")
+    upgrade = ("upgrade", "--target", str(plain), "--update-skills", "--skip-smoke")
+    if "For UI changes" in engine(*upgrade):
+        fail("upgrade must not hint when verify has the section")
+    old = plain / skill("verify")
+    old.write_text("---\nname: verify\ndescription: Use when checking.\n---\n\n## Run it\n", encoding="utf-8")
+    before = old.read_bytes()
+    for extra in (("--dry-run",), ()):
+        if "For UI changes" not in engine(*upgrade, *extra):
+            fail(f"upgrade {extra} must hint about the missing UI section")
+    if old.read_bytes() != before:
+        fail("upgrade must leave an existing verify skill unchanged")
+    print("PASS: verify and e2e-verify name both screen sizes; upgrade only hints about an old verify skill")
+
+    # 4. judgment and the owner's constraints
+    for proj in (plain, make("vd-legacy", "--topology", "3")):
+        if read(proj, "AGENTS.md").count("**Judgment:**") != 1:
+            fail(f"{proj.name}: AGENTS.md must have the judgment rule once")
+    if "**Team, Budget & Jurisdiction:**" not in read(plain, ".harness/SPEC.md"):
+        fail("SPEC.md must record team, budget and jurisdiction")
+    print("PASS: the judgment rule is in AGENTS.md and SPEC.md records team, budget and jurisdiction")
+
+    # 5. GitHub plan note
+    with_ci = engine("bootstrap", "--target", str(tmp_base / "vd-ci"), "--ci", "github")
+    without = engine("bootstrap", "--target", str(tmp_base / "vd-noci"))
+    if "GitHub Free" not in with_ci or "GitHub Free" in without:
+        fail("only --ci github prints the GitHub plan note")
+    print("PASS: --ci github prints the GitHub plan note")
+
+
+def run_deploy_gate_selftests(tmp_base: Path) -> None:
+    """Deploy commands ask for approval; a second bootstrap keeps roles and the verdict schema."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    asks = (
+        "npm run deploy", "pnpm run cf:deploy", "yarn run deploy:prod", "bun run web-deploy", "npm run-script Deploy",
+        "yarn deploy", "pnpm cf:deploy", "bun deploy", "npm --prefix web run deploy", "pnpm -C web run deploy",
+        "yarn --cwd web deploy", "npm run -w web deploy", "yarn workspace web deploy", "make deploy",
+        "make -C infra build deploy", "just deploy-prod", "task deploy", "./deploy.sh", "bash scripts/deploy.sh",
+        "source deploy.sh", ". ./deploy.sh",
+        "sh -x deploy.sh", "node scripts/deploy.mjs", "python3 tools/deploy.py", "pwsh -File deploy.ps1",
+        "wrangler deploy", "npx wrangler deploy", "npx wrangler@3 pages deploy dist", "wrangler versions deploy",
+        "bunx wrangler publish", "pnpm dlx wrangler rollback", "yarn dlx wrangler deploy", "npm exec wrangler deploy",
+        "npm x -- wrangler deploy", "bun x wrangler deploy", "pnpm exec wrangler deploy", "yarn wrangler deploy",
+        "wrangler --env production --config w.toml --name api deploy", "./node_modules/.bin/wrangler deploy",
+        "vercel", "vercel --prod", "vc deploy", "vercel . --yes", "vercel promote url", "vercel redeploy url",
+        "npx vercel --production", "netlify deploy", "npx netlify-cli deploy", "fly deploy", "flyctl deploy",
+        "serverless deploy", "sls deploy", "sst deploy", "cdk deploy", "eb deploy", "supabase functions deploy x",
+        "convex deploy", "gcloud run deploy api", "gcloud beta run deploy api", "gcloud --project p run deploy api",
+        "firebase deploy", "npx firebase-tools deploy", "firebase hosting:channel:deploy pr", "railway up",
+        "railway redeploy", "terraform apply", "terraform -chdir=infra destroy", "tofu apply", "pulumi up",
+        "gh workflow run deploy.yml", "gh workflow run \"Deploy production\"", "gh -R o/r workflow run cf-deploy",
+        "bash -lc \"npm run deploy\"", "eval \"wrangler deploy\"", "cd web && npm run deploy",
+        "CI=1 sudo wrangler deploy", "vercel deploy --dry-run=false", "npm run deploy -- --dry-run",
+    )
+    allowed = (
+        "npm run build", "npm run predeployment-notes", "npm run deployed", "npm install wrangler", "yarn add deploy",
+        "npm test", "wrangler dev", "wrangler --help", "wrangler deploy --help", "wrangler deploy --dry-run",
+        "npx wrangler deploy --dry-run=true", "vercel dev", "vercel logs url", "vercel env pull", "vercel --version",
+        "vercel --help", "vercel build --prod", "vercel env ls --production", "firebase emulators:start",
+        "terraform plan", "gcloud run services describe deploy-api", "railway logs", "pulumi preview",
+        "kubectl apply -f k.yml", "helm upgrade x y", "grep -r \"wrangler deploy\" .", "echo npm run deploy",
+        "git commit -m \"docs: explain wrangler deploy\"", "gh pr create --title \"feat: deploy script\"",
+        "gh run rerun 1", "gh workflow view deploy.yml", "git checkout deploy", "git switch feat/deploy", "cd deploy",
+        "ls deploy", "cat deploy.sh", "bash -n deploy.sh", "./deploy.sh --help", "node --test test/deploy.test.js",
+        "python3 -m pytest tests/test_deploy.py", "bash scripts/harness/verify.sh --fast", "make build",
+    )
+    for command in asks:
+        if not deploy_reason(shell_contexts(command, str(tmp_base))):
+            fail(f"{command!r} deploys and must ask")
+    for command in allowed:
+        if deploy_reason(shell_contexts(command, str(tmp_base))):
+            fail(f"{command!r} does not deploy and must not ask")
+    print(f"PASS: {len(asks)} deploy commands ask and {len(allowed)} other commands do not")
+
+    proj = tmp_base / "dg"
+
+    def bootstrap(*extra: str) -> str:
+        res = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "bootstrap", "--target", str(proj), *extra],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            fail(f"bootstrap {extra} failed: {res.stdout} {res.stderr}")
+        return res.stdout
+
+    proj.mkdir()
+    (proj / "package.json").write_text(
+        json.dumps({"scripts": {"cf:deploy": "x", "build": "x", "deploy(old)": "x"}}), encoding="utf-8")
+    bootstrap("--never-stage", "private/**", "--topology", "3")
+
+    for command, want, mentions in (
+        ("npm run cf:deploy", "ask", "Deploying"),
+        ("git push origin feat/x && npm run deploy", "ask", "Deploying"),
+        ("bash -lc \"npm run deploy\"", "ask", "Deploying"),
+        ("git add private/a.txt && npm run deploy", "deny", "never_stage_paths"),
+        ("wrangler deploy --dry-run", "allow", ""),
+    ):
+        payload = json.dumps({"hookEventName": "PreToolUse", "cwd": str(proj),
+                              "toolCall": {"name": "run_command", "args": {"CommandLine": command}}})
+        res = run_harness_sub(proj / "scripts" / "harness" / "harness.py", ["guard", "--host", "antigravity"],
+                              stdin_text=payload)
+        got = json.loads(res.stdout)
+        if got["decision"] != want or mentions not in got.get("reason", ""):
+            fail(f"guard on {command!r}: expected {want} {mentions!r}, got {got}")
+    print("PASS: the guard asks for deploys, also next to a task-branch push; a denial still wins")
+
+    ask = json.loads((proj / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["ask"]
+    if "Bash(npm run cf:deploy)" not in ask or "Bash(npm run cf:deploy *)" not in ask:
+        fail(f"Claude settings must ask before the cf:deploy script: {ask}")
+    if any("deploy(old)" in rule or "run build" in rule for rule in ask):
+        fail("only deploy scripts with rule-safe names get ask rules")
+    print("PASS: Claude settings ask before package.json deploy scripts")
+
+    role = proj / ".harness" / "roles" / "06-senior-reviewer.md"
+    schema = proj / ".harness" / "contracts" / "review-verdict.schema.json"
+    missing = proj / ".harness" / "roles" / "02-builder.md"
+    shipped = role.read_text(encoding="utf-8")
+    role.write_text(shipped + "\nOWNER_CHECK\n", encoding="utf-8")
+    schema.write_text(schema.read_text(encoding="utf-8") + "\n\n", encoding="utf-8")
+    edited_schema = schema.read_bytes()
+    missing.unlink()
+    out = bootstrap("--topology", "3", "--skills", "deploy-verify")
+    if "OWNER_CHECK" not in role.read_text(encoding="utf-8") or schema.read_bytes() != edited_schema:
+        fail("bootstrap without --force must keep an edited role and schema")
+    if not missing.is_file() or "Skipping existing file" not in out:
+        fail("bootstrap must restore a missing role and say what it skipped")
+    if "Project Skills\" line: deploy-verify" not in out:
+        fail(f"bootstrap must name the skill missing from AGENTS.md: {out}")
+    if "Project Skills\" line" in bootstrap("--topology", "3"):
+        fail("no hint without a missing skill")
+    bootstrap("--topology", "3", "--force")
+    if role.read_text(encoding="utf-8") != shipped:
+        fail("bootstrap --force must restore the shipped role")
+    print("PASS: a second bootstrap keeps roles and the verdict schema, and names skills missing from AGENTS.md")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -7236,6 +7635,10 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_brief_selftests(tmp_base)
             print("=== Self-test: deliverables, never_stage_paths, skill installers and skill scan ===")
             run_deliverable_selftests(tmp_base)
+            print("=== Self-test: visual QA, deploy-verify, judgment and GitHub plan note ===")
+            run_visual_deploy_selftests(tmp_base)
+            print("=== Self-test: deploy approval and bootstrap over an existing project ===")
+            run_deploy_gate_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -7310,7 +7713,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot.add_argument("--topology", default="solo", choices=list(TOPOLOGIES),
                         help="solo (default: one agent + read-only reviewer + skills) or legacy 3/4/6 role teams")
     p_boot.add_argument("--skills", default="none",
-                        help="Optional skills to add: comma list of frontend-ui,backend-db,ai-integrations,e2e-verify,design-system, or all/none")
+                        help="Optional skills to add: comma list of frontend-ui,backend-db,ai-integrations,e2e-verify,design-system,deploy-verify, or all/none")
     p_boot.add_argument("--autonomy", default="balanced")
     p_boot.add_argument("--branch-prefix", dest="branch_prefix", action="append", default=[],
                         help="Extra task branch prefix (repeatable or comma-separated, e.g. tarea/); added to feat/, fix/, chore/, docs/")

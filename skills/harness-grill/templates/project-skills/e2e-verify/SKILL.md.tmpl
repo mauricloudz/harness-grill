@@ -9,5 +9,6 @@ description: >-
 
 1. Run `bash scripts/harness/verify.sh --full` and note exact exit codes and failing output.
 2. Write or update focused tests in `tests/` or `e2e/` that match the task's acceptance criteria.
-3. When UI or user-facing flows changed, exercise them in a real browser (Playwright or the CLI's built-in browser): console errors, layout breakpoints, happy and error states. How to start the app and load test data is in the `verify` skill; do not repeat it here.
-4. Never weaken or patch production code just to make a test pass; fix the defect or report it with reproduction steps.
+3. When UI or user-facing flows changed, exercise them in a real browser (Playwright or the CLI's built-in browser): console errors, happy and error states. How to start the app and what to look at in each capture is in the `verify` skill (`## For UI changes`). If that section is missing, cover desktop `1280×800` and a touch phone `390×844`, and open every capture.
+4. Automated browser tests run critical flows in both sizes (in Playwright, one desktop project and one with `hasTouch: true`), assert there is no horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), and include one load with empty storage.
+5. Never weaken or patch production code just to make a test pass; fix the defect or report it with reproduction steps.

@@ -1,0 +1,46 @@
+---
+name: deploy-verify
+description: >-
+  Deploy this project and check it live: account, smoke checks, version cleanup. Use when
+  deploying, after merging a change that deploys, or when production looks wrong.
+---
+
+# Deploy and Verify
+
+A merge is not a deploy. The work ends when the live site runs the new version and you have looked at it.
+
+Deploying to staging or production needs human approval (`.harness/AUTONOMY.md`). Ask once per deploy, naming the account, the project and the commit.
+
+## Targets
+
+<!-- Filled in during the interview. Names and commands only, no keys or tokens. -->
+
+- Provider, account and project: TODO
+- Deploy command, with the account and project written out: TODO
+- Live URL and critical endpoint: TODO
+- Scheduled jobs and bindings that must survive a deploy: TODO
+- Retention policy (see below): TODO
+
+## Before
+
+1. Confirm the commit is on the default branch and its checks passed.
+2. Print the account and project the provider CLI is using and compare them with Targets. If they differ, stop and ask. Pass both explicitly in every command, because the CLI default can belong to another project.
+3. Write down the live version, the scheduled jobs, the bindings and the names (not the values) of the environment variables.
+
+## After
+
+1. List scheduled jobs and bindings again and compare them with the notes from Before.
+2. Request the live URL and the critical endpoint. Check the status and something only the new version has (version, commit or new text): a `200` can come from the old version or a cache.
+3. If the UI changed, follow `## For UI changes` in the `verify` skill against the live URL.
+4. Keep production checks read-only: no test records, no messages to real users.
+5. If a check fails, report it with the evidence, propose a rollback and ask before doing it.
+6. Comment on the merged PR in the owner's voice: what was deployed, where, the version, and what was checked.
+
+## Retention
+
+The owner picks one policy:
+
+- `keep_last_n` (default, `N` = 5): older versions stay, so the provider can roll back in seconds. Versions with known defects also stay and can be reactivated by mistake.
+- `keep_latest_only` (opt-in): only the live version stays. Nothing old can come back by mistake, but a rollback is `git revert` plus a new deploy, and it depends on the build working.
+
+Deleting a version cannot be undone. Clean up only after every check in After passed. List what will be deleted and ask; the owner can later approve making the cleanup part of the deploy command. If a delete times out, check whether the version still exists before retrying, and report any version that could not be deleted.
