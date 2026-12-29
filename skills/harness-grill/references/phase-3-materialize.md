@@ -45,6 +45,7 @@ Present a crisp, inspectable **Autonomy & Guardrails Contract** to the user and 
 6. **Files that decide what passes and CI:**
    - Ask which paths decide what passes (acceptance tests, the check config, CI files, fixtures), one question at a time with the detected candidates first and `none` as an option. They become `--protect` globs (`protected_paths`): edits need human approval. `REVIEW.md` and `.github/CODEOWNERS` are always protected.
    - Ask whether to generate the GitHub workflow: `--ci github` *(Recommended when the project is on GitHub)* or `--ci none`. It runs the same `verify.sh --full` on every pull request. If the user works with others, also ask for the code-owner handle (`--codeowner @org/team`) that owns those files.
+   - With `--ci github`, say this before the user decides: protected branches (with required status checks), rulesets and code owners work in public repositories on GitHub Free; private repositories need GitHub Pro, Team or Enterprise. In a repository owned by a personal account, every collaborator on a private repository gets write access; there is no read-only role. Without protection, `harness-verify` still reports on each PR but does not block the merge. Then the mitigation is: everyone works on task branches and PRs; the owner merges only when `harness-verify` is green; the guard asks before an agent pushes `main` but does not limit people; invite only people trusted to push to `main`, or move the repository to an organization to give read access.
 
 **Approval Gate 2:** Confirm this autonomy contract using the interactive selector invariant (one question, `(Recommended)` approve option first, plus options to change preset or adjust rules) before materializing any files.
 
@@ -57,7 +58,7 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
   --target "<TARGET_REPO_DIR>" \
   --project "<PROJECT_NAME>" \
   --topology "solo" \
-  --skills "<none|all|frontend-ui,backend-db,ai-integrations,e2e-verify,design-system>" \
+  --skills "<none|all|frontend-ui,backend-db,ai-integrations,e2e-verify,design-system,deploy-verify>" \
   --autonomy "<conservative|balanced|high-local>" \
   --branch-prefix "<only if not feat/, e.g. tarea/>" \
   --task-loop "<on|off, default follows the autonomy level>" \
@@ -78,11 +79,13 @@ bash "<SKILL_DIR>/scripts/bootstrap-harness.sh" \
 & "<SKILL_DIR>\scripts\harness.ps1" bootstrap --target "<TARGET_REPO_DIR>" --project "<PROJECT_NAME>" --topology "solo" --skills "<none|all|comma-list>" --autonomy "<conservative|balanced|high-local>" --max-cycles "<3>" --ponytail "<true|false>"
 ```
 
+To add an optional skill to an existing project, run `bootstrap --skills <name>` again without `--force`: existing files are kept, it names the skills to add to `AGENTS.md`, and the other flags do not change an existing `autonomy.json`.
+
 Then populate the project-specific content agreed in Phases 1–3:
 - Fill `.harness/SPEC.md`, `.harness/TASKS.json`, `.harness/AUTONOMY.md`, `.harness/autonomy.json`, `.harness/PROGRESS.md`, `.harness/DECISIONS.md`, and project-specific domain checks in `.harness/roles/06-senior-reviewer.md` and `.harness/contracts/review-verdict.schema.json`.
 - Add the forbidden terms agreed in Phase 2, if any, to `git_policy.forbidden_deliverable_terms` in `.harness/autonomy.json` (there is no bootstrap flag).
 - Fill the blank descriptions in `.harness/INDEX.md` (one `path — what lives there` line per path). Sessions start with `bash scripts/harness/brief.sh` and use this file to find code. It is project-owned: `bootstrap`, `sync` and `upgrade` never overwrite it.
-- Fill the knowledge skills in `.agents/skills/` with what Phase 1 and 2 established: `project-knowledge` ("Facts Worth Knowing"), `glossary` ("Domain Terms"), `verify` (how to run the app and show evidence), and `design-system` when selected. Check that `REVIEW.md` has a real failure definition instead of the `TODO`. They are project-owned: `upgrade-harness --update-skills` never overwrites them.
+- Fill the knowledge skills in `.agents/skills/` with what Phase 1 and 2 established: `project-knowledge` ("Facts Worth Knowing"), `glossary` ("Domain Terms"), `verify` (how to run the app and show evidence), and `design-system` and `deploy-verify` (`## Targets` and the retention policy) when selected. Check that `REVIEW.md` has a real failure definition instead of the `TODO`. They are project-owned: `upgrade-harness --update-skills` never overwrites them.
 - If the user chose `DietrichGebert/ponytail`, install it into the project (e.g. `npx skills add DietrichGebert/ponytail --skill ponytail -y` inside the target repo, or vendor into `.agents/skills/ponytail/SKILL.md` if offline).
 - For each third-party skill approved in Phase 2 (including `ponytail`), follow [references/skill-vetting.md](./skill-vetting.md) and pin it: `bash scripts/harness/skill-lock.sh add --name <name> --source <owner>/<repo> --ref <commit-or-tag>`.
 - Run `bash scripts/harness/sync-adapters.sh` (or `scripts\harness\harness.cmd sync` on Windows) inside `<TARGET_REPO_DIR>` so every thin adapter is regenerated cleanly from `.harness/`:
@@ -115,4 +118,5 @@ Finish with a crisp readiness report listing:
 - Materialized files, operating model (`solo` or legacy preset), and installed project skills.
 - Summary of `.harness/AUTONOMY.md` permissions and HITL gates.
 - When `--ci github` was used, the steps only a human can do in GitHub: protect the default branch, require the `harness-verify` job by name, require code-owner review (unless working alone), and include administrators.
+- When `--ci github` was used on a private repository, the GitHub plan limit and its mitigation from Step 3.2, unless the plan already covers it.
 - The exact command/prompt to kick off **`T-001`** in Antigravity, Claude Code, or Codex.

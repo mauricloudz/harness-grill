@@ -1,8 +1,8 @@
 ---
 name: verify
 description: >-
-  How to check a change by really running this project and showing evidence. Use when a change
-  affects behavior or UI, before review and before committing.
+  Check a change by really running this project and showing evidence. Use when a change affects
+  behavior or UI, before review and committing.
 ---
 
 # Verify by Running It
@@ -22,6 +22,18 @@ Tests and typecheck can pass while the app does not start or looks wrong. Run it
 1. Exercise the part that changed the way a user would: click it, call it, run the command.
 2. Try one thing that should fail (bad input, missing permission, empty state) and confirm it fails the right way.
 3. Capture the evidence: command output, or a screenshot for UI. Put it in the PR description or `.harness/PROGRESS.md`, and pass it to the reviewer in the `Review context`.
+
+## For UI changes
+
+Skip this section if the change has no UI.
+
+1. Capture each changed screen on desktop (`1280×800`) and on a touch phone (`390×844`, touch enabled), into `.harness/scratch/`. Other sizes this project supports: TODO
+2. Open every capture and look at it. Exit codes and JSON reports do not show a broken layout.
+3. In both sizes: no horizontal scroll, nothing outside its container, no fixed bar covering content, no text cut off by accident, no large empty gaps.
+4. On touch: drag sheets, sliders and carousels to both ends. They stop at their limits, stay attached to their edge, and dragging does not select text.
+5. Load once with empty storage and cache, and once as a returning visitor. No flash of old content. If there is a service worker, its cache version changes when cached files change.
+6. If local development skips sign-in or another gate, simulate the real response (for example a `401`) so you see the screen users get.
+7. Public pages show real data, or say clearly that it is an example.
 
 ## Preferred device or browser
 

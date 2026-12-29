@@ -64,13 +64,13 @@ flowchart LR
 ```
 
 ### Phase 1 — Idea & Planning Grill (`grill-me`)
-- Interviews you one question at a time on core problem, MVP vs later phases, architecture/stack, hard constraints (security, privacy, budget), critical flows, and risks.
+- Interviews you one question at a time on core problem, MVP vs later phases, architecture/stack, hard constraints (security, privacy), team size, budget and jurisdiction, critical flows, and risks. It challenges weak assumptions instead of agreeing.
 - Produces `.harness/SPEC.md` and an atomic backlog in `.harness/TASKS.json` (`T-001`, `T-002`, ...) with dependencies, scope paths, and objective acceptance criteria, and fills the project's knowledge skills (`project-knowledge`, `glossary`, optional `design-system`).
 
 ### Phase 2 — Agnostic Harness Grill
 - Picks the project's **domain skills** for the default `solo` operating model — **one agent, many skills, one independent reviewer**:
   - The main CLI session plans, implements, verifies, and merges each task itself.
-  - Expertise lives in skills loaded on demand: `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus any project-specific skill.
+  - Expertise lives in skills loaded on demand: `frontend-ui`, `backend-db`, `ai-integrations`, `e2e-verify`, plus `deploy-verify` for projects that deploy to a cloud provider and any project-specific skill.
   - `senior-reviewer` is the only subagent, kept for isolation rather than expertise.
   - Legacy `3`/`4`/`6` role teams remain available on request (`--topology 3|4|6`).
 - **Hard invariant:** `senior-reviewer` always runs in a **fresh context**, **strictly read-only**, on the **highest reasoning model tier**, outputting a JSON verdict validated against `review-verdict.schema.json`.
@@ -92,7 +92,7 @@ flowchart LR
 | Layer | Files | Purpose |
 | :--- | :--- | :--- |
 | **SSOT (Edit Here)** | `AGENTS.md`, `.harness/{SPEC,PROGRESS,DECISIONS,TECH_DEBT,AUTONOMY,INDEX}.md`, `.harness/{TASKS,autonomy,harness}.json`, `.harness/skills.lock.json`, `.harness/roles/06-senior-reviewer.md`, `REVIEW.md` | Single source of truth for specs, backlog, handoffs, permissions, pinned third-party skills, and the reviewer definition. `REVIEW.md` holds project-owned reviewer rules and is never overwritten |
-| **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`, `verify`), knowledge (`project-knowledge`, `glossary`, optional `design-system`), and optional domain skills (+ optional `ponytail`). `verify` says how to run the app for real and show evidence before review; it is project-owned |
+| **Shared Skills** | `.agents/skills/<name>/SKILL.md` | Lifecycle (`task-execution`, `senior-review`, `session-handoff`, `skillify`, `verify`), knowledge (`project-knowledge`, `glossary`, optional `design-system` and `deploy-verify`), and optional domain skills (+ optional `ponytail`). `verify` says how to run the app for real and show evidence before review, with a UI checklist for desktop and touch phones; `deploy-verify` covers checking a deploy on the live site. Both are project-owned |
 | **Google Antigravity** | `.agents/hooks.json` | Native `PreToolUse` & `Stop` hooks (camelCase JSON protocol) |
 | **Claude Code** | `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/` (mirror) | `@AGENTS.md` pointer, `permissions` (secret denylist, ask rules, and an allow list that follows the autonomy profile), hooks, and subagents (`senior-reviewer` on `opus`, `disallowedTools: Edit, Write`). Project-specific settings go in `.harness/claude-settings.extra.json`, merged on every sync |
 | **OpenAI Codex** | `.codex/config.toml`, `.codex/hooks.json`, `.codex/agents/*.toml` | Sandbox config, hooks, and TOML subagents (`senior-reviewer` on `sandbox_mode = "read-only"`) |
@@ -138,14 +138,14 @@ Skills grow with the project: the `skillify` skill turns your corrections and re
 | `balanced` | Edits in the project, read-only git, `git add/commit/switch/checkout -b/restore --staged/mv`, harness scripts, and the detected stack's check commands (tests, lint, typecheck, build) | Allowed |
 | `high-local` | `balanced` plus `<pm> run *`, `git merge`, `git pull --ff-only`, `git stash push/list`, and `gh pr create/edit/ready/view/status/checks/diff` | Allowed |
 
-Every profile asks for pushes to `main`/`master`, tags and other branches, `gh pr merge`, dependency installs and the guardrail files, and denies reads and edits of `.env*`, `*.pem` and `*.key`. Task branches are those starting with `feat/`, `fix/`, `chore/` or `docs/` (`push_task_branches`); `--branch-prefix tarea/` adds more. The allow lists exist only for Claude Code; the other CLIs get the guard and the push policy. Put project-specific Claude settings in `.harness/claude-settings.extra.json`: it is deep-merged into `.claude/settings.json` on every `sync`, and generated deny/ask rules and hooks cannot be removed. Projects bootstrapped before these keys keep `permission_preset: none` after `upgrade`, which prints how to opt in. Details: [autonomy-profiles.md](./skills/harness-grill/references/autonomy-profiles.md).
+Every profile asks for pushes to `main`/`master`, tags and other branches, `gh pr merge`, deploy commands, dependency installs and the guardrail files, and denies reads and edits of `.env*`, `*.pem` and `*.key`. Task branches are those starting with `feat/`, `fix/`, `chore/` or `docs/` (`push_task_branches`); `--branch-prefix tarea/` adds more. The allow lists exist only for Claude Code; the other CLIs get the guard and the push policy. Put project-specific Claude settings in `.harness/claude-settings.extra.json`: it is deep-merged into `.claude/settings.json` on every `sync`, and generated deny/ask rules and hooks cannot be removed. Projects bootstrapped before these keys keep `permission_preset: none` after `upgrade`, which prints how to opt in. Details: [autonomy-profiles.md](./skills/harness-grill/references/autonomy-profiles.md).
 
 **Verification does not depend on the agent remembering.**
 - **Stop hook (Claude Code):** runs `verify.sh --fast` when files changed and blocks while it fails, up to three tries, then allows the stop with a warning. `--stop-verify off|cloud|always` (default `cloud`: cloud sessions only). Other CLIs are unaffected.
 - **Protected paths:** `--protect 'tests/acceptance/**'` (repeatable) makes edits to files that decide what passes need human approval.
 - **`REVIEW.md`:** short reviewer rules you own (`--review-failure` sets what failure means here). The reviewer reads it from `main`, so a branch cannot change its own review rules, plus a `Review context` block the implementer writes, and reports at most five `P2` findings.
-- **`verify` skill:** how to run the app and show evidence; `task-execution` requires it for changes that affect behavior or UI.
-- **Opt-in CI:** `--ci github` and `--codeowner @org/team` (see the table above). The bootstrap summary lists the steps only a human can do in GitHub: protect the default branch, require the `harness-verify` job, require code-owner review, and include administrators.
+- **`verify` skill:** how to run the app and show evidence; `task-execution` requires it for changes that affect behavior or UI. Its UI checklist covers desktop and touch-phone captures.
+- **Opt-in CI:** `--ci github` and `--codeowner @org/team` (see the table above). The bootstrap summary lists the steps only a human can do in GitHub: protect the default branch, require the `harness-verify` job, require code-owner review, and include administrators. Branch protection, rulesets and code owners work in public repositories on GitHub Free; private ones need GitHub Pro, Team or Enterprise, and without protection `harness-verify` reports on each PR but does not block the merge.
 
 **Workflow: packages, next task and loop.**
 - **Task packages:** tasks in `.harness/TASKS.json` that share a `package` ship together on one branch and one PR, with code, tests and docs in the same PR; a task without `package` is its own package. `pr` records the PR on every task of the package. Statuses: `pending`, `in_progress`, `review` (PR open, not merged), `done`, `blocked`.

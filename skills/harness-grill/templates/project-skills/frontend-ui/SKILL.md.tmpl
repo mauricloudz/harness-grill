@@ -13,4 +13,6 @@ Typical paths: `src/app/`, `src/components/`, `src/styles/`, `public/` — the a
 2. Prefer semantic HTML, native browser primitives (`<dialog>`, `[popover]`, `<details>`, CSS `light-dark()`), and existing design tokens before adding wrappers or packages.
 3. No speculative abstractions, dead props, or redundant state layers.
 4. Preserve keyboard accessibility, color contrast, focus visibility, and mobile responsiveness.
-5. Run `bash scripts/harness/verify.sh --fast` before moving on; when a user-facing flow changed, follow the `e2e-verify` skill if the project has it.
+5. Draggable elements stop at their limits, and their handle uses `user-select: none`.
+6. Public pages show real data or label examples clearly: no simulated activity, alerts or figures a visitor could take as real.
+7. Run `bash scripts/harness/verify.sh --fast` before moving on; when a user-facing flow changed, follow the `e2e-verify` skill if the project has it.

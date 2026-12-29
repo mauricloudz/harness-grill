@@ -1,8 +1,8 @@
 ---
 name: task-execution
 description: >-
-  Lifecycle of one backlog task (T-XXX): branch, implement, verify, review, merge. Use when
-  starting, continuing, or finishing a task, or on "next task" / "work on T-XXX".
+  Backlog task lifecycle: branch, implement, verify, review, merge. Use when starting, continuing,
+  or finishing a task, or on "next task" / "work on T-XXX".
 ---
 
 # Task Execution Runbook
@@ -27,7 +27,7 @@ Follow this lifecycle for every task package in `.harness/TASKS.json` (tasks sha
 
 - One branch and one PR per package. Code ships with its tests and documentation in the same PR; `verify.sh --full` warns when a branch changes only documentation, which is fine only when the task is documentation by design.
 - Write PR titles, bodies and comments in the owner's first-person voice, without AI attribution or session links. When `git_policy.deliverable_language` in `.harness/autonomy.json` is set, write commits, PR titles, bodies and comments in that language.
-- Record in the PR body what was verified. Post checks made after merge or deploy as a short comment on the same PR.
+- Record in the PR body what was verified. Post checks made after merge or deploy as a short comment on the same PR. When the project has the `deploy-verify` skill and the merge deploys, follow it after the merge, then post the comment.
 - When the package changes a contract between sides (API, schema, events), make the contract the first commit.
 - The PR title comes from the package's first task. Once the PR exists, write its URL or number in `pr` on every task of the package.
 - Statuses move as work progresses: `pending`, `in_progress`, `review` (PR open, not merged), `done`.
