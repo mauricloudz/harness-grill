@@ -16,9 +16,10 @@ Follow this lifecycle for every task package in `.harness/TASKS.json` (tasks sha
 5. **Deterministic Gate:** Run `bash scripts/harness/verify.sh --fast` during iteration and `bash scripts/harness/verify.sh --full` before review.
 6. **QA Gate (if applicable):** {{QA_GATE_STEP}}
 7. **Run It For Real:** When the change affects behavior or UI, follow the `verify` skill: run the app, exercise the change, and keep the output or screenshot. Include that evidence in the `Review context` for the reviewer.
-8. **Fresh-Context Senior Review:** Invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) using `.agents/skills/senior-review/SKILL.md` and validate its JSON output with `bash scripts/harness/validate-verdict.sh --append-debt`.
+8. **Fresh-Context Senior Review:** Commit the work, then invoke `senior-reviewer` (read-only, fresh context, highest reasoning tier) on that commit as `.agents/skills/senior-review/SKILL.md` says (scope and time limit included). Validate its JSON output with `bash scripts/harness/validate-verdict.sh --append-debt --commit <sha>`.
 9. **Loop / Merge:**
    - If `CHANGES_REQUESTED`: fix `P0`/`P1` findings and re-run verification + review (max `{{MAX_REVIEW_CYCLES}}` cycles before escalating to the human — ask as in Step 4).
+   - If the validator exits `4`: code changed after the approval, so re-review only the diff since that commit.
    - If `APPROVE`: the `--append-debt` run already logged the `P2` findings in `.harness/TECH_DEBT.md`. Merge to `main` (or open the package PR when merges go through a PR) with a concise Conventional Commit (no AI co-authorship trailers), set every task of the package to `done` once merged (`review` while the PR is open), and update `.harness/PROGRESS.md`.
 10. **Learn:** If the user corrected your approach or the same review finding came back, follow the `skillify` skill so the lesson is applied next time.
 11. **Next task:** Read `task_loop` in `.harness/autonomy.json` (missing means `off`). When it is `on`, run `bash scripts/harness/next-task.sh` and start the package it returns from Step 1 without asking; stop only for a HITL gate, a design or scope decision, a review escalation, or when nothing is eligible. When it is `off`, report the next package and wait.

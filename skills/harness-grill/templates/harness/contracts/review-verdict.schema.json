@@ -18,6 +18,11 @@
       "type": "string",
       "enum": ["APPROVE", "CHANGES_REQUESTED", "BLOCKED"]
     },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "The commit the reviewer read"
+    },
     "checks": {
       "type": "object",
       "required": [
@@ -28,13 +33,13 @@
       ],
       "additionalProperties": {
         "type": "string",
-        "enum": ["pass", "fail", "n/a"]
+        "enum": ["pass", "fail", "n/a", "not_checked"]
       },
       "properties": {
-        "acceptance_criteria": { "type": "string", "enum": ["pass", "fail", "n/a"] },
-        "security_and_boundaries": { "type": "string", "enum": ["pass", "fail", "n/a"] },
-        "error_handling_and_edge_cases": { "type": "string", "enum": ["pass", "fail", "n/a"] },
-        "ponytail_simplicity": { "type": "string", "enum": ["pass", "fail", "n/a"] }
+        "acceptance_criteria": { "type": "string", "enum": ["pass", "fail", "n/a", "not_checked"] },
+        "security_and_boundaries": { "type": "string", "enum": ["pass", "fail", "n/a", "not_checked"] },
+        "error_handling_and_edge_cases": { "type": "string", "enum": ["pass", "fail", "n/a", "not_checked"] },
+        "ponytail_simplicity": { "type": "string", "enum": ["pass", "fail", "n/a", "not_checked"] }
       }
     },
     "findings": {
