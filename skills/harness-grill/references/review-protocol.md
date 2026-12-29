@@ -12,10 +12,10 @@
    - Strictly **read-only** tool access.
 4. `senior-reviewer` outputs a structured verdict conforming to `.harness/contracts/review-verdict.schema.json`.
 5. Merge decision:
-   - `APPROVE` (zero `P0` and zero `P1` findings): run `bash scripts/harness/validate-verdict.sh --append-debt --commit <sha>` so the `P2` items are logged once under `## From reviews` in `.harness/TECH_DEBT.md` (one line each: `- [T-XXX] file:line — issue (fix: recommendation)`), merge to `main` (or open the package PR and set its tasks to `review`, writing `pr` on each), mark every task of the package `done` in `.harness/TASKS.json` once merged, update `.harness/PROGRESS.md`. Then, with `task_loop: on`, run `bash scripts/harness/next-task.sh` and start the next package.
-   - `CHANGES_REQUESTED` (any `P0` or `P1` finding): return actionable findings to the specialist builder.
+   - `APPROVE` (nothing left to fix): run `bash scripts/harness/validate-verdict.sh --append-debt --commit <sha>` so the items waiting on something external are recorded once under `## From reviews` in `.harness/TECH_DEBT.md` (one line each: `- [T-XXX] file:line — issue (fix: recommendation; waiting on <kind>: owner; closes when: condition)`), merge to `main` (or open the package PR and set its tasks to `review`, writing `pr` on each), mark every task of the package `done` in `.harness/TASKS.json` once merged, update `.harness/PROGRESS.md`. Then, with `task_loop: on`, run `bash scripts/harness/next-task.sh` and start the next package.
+   - `CHANGES_REQUESTED` (any finding to fix, `P2` included): return actionable findings to the builder.
    - Exit `4` (stale approval): code changed after the reviewed commit; re-review only the diff since it.
-   - `BLOCKED` or **cycle count > `max_cycles` (default 3)**: stop immediately and escalate to the human with root cause and diff summary.
+   - `BLOCKED`, or `CHANGES_REQUESTED` on the last cycle (`max_cycles`, default 3): stop immediately and escalate to the human with root cause and diff summary.
 
 ---
 
@@ -32,17 +32,19 @@ The `senior-review` project skill is the detailed source (request template, time
 
 ## `REVIEW.md`: Project-Owned Reviewer Rules
 
-`REVIEW.md` is a short file at the repository root (about 150 words), created at bootstrap and never overwritten afterwards. It says what failure means in this project (`--review-failure`, always `P0` or `P1`), asks for a file and line as evidence for every behavior claim, asks the reviewer to flag a bug that is part of a pattern so every case gets fixed, skips lockfiles, generated code and anything `verify.sh` or CI already checks, and caps style and naming findings (`P2`) at five. `validate-verdict` prints a warning (not a failure) for more than five `P2` findings. The file is protected like the other guardrails: editing it needs human approval.
+`REVIEW.md` is a short file at the repository root (about 150 words), created at bootstrap and never overwritten afterwards. It says what failure means in this project (`--review-failure`, always `P0` or `P1`), asks for a file and line as evidence for every behavior claim, asks the reviewer to flag a bug that is part of a pattern so every case gets fixed, skips lockfiles, generated code and anything `verify.sh` or CI already checks, and asks every finding to say what goes wrong and for whom, leaving out preferences of style or naming. The file is protected like the other guardrails: editing it needs human approval.
 
 ---
 
 ## Severity Definitions
 
+Every finding is fixed in the same change, before merging. The one exception is a `P2` that cannot be fixed now because it depends on another person, a provider, a physical device or a date: it carries `external` with `kind`, `owner` and `close_when`. Lack of time is not a reason.
+
 | Severity | Merge Impact | Examples |
 | :--- | :--- | :--- |
 | **`P0` (Critical Blocker)** | Hard block | Security/auth bypass, cross-tenant data leak, secret exposure, data loss risk, broken build/tests, violation of legal/safety invariants. |
 | **`P1` (Blocker)** | Hard block | Functional bug, unhandled edge case, missing boundary validation, contradiction of `SPEC.md`, severe bloat/over-engineering (`ponytail-review`). |
-| **`P2` (Non-Blocking)** | Log to `.harness/TECH_DEBT.md` | Naming polish, minor refactor, optional performance tweak, small doc cleanup. |
+| **`P2` (Smaller Defect)** | Fix before merge, unless `external` | A wrong error message, a missing edge case with limited effect, documentation that contradicts the behavior. |
 
 ---
 

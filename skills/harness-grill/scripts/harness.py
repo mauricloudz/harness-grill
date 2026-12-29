@@ -90,8 +90,15 @@ REVIEW_BOOKKEEPING = (
     ".harness/PROGRESS.md", ".harness/PROGRESS_ARCHIVE.md", ".harness/TASKS.json", ".harness/TECH_DEBT.md",
 )
 COMMIT_SHA_RE = re.compile(r"[0-9a-f]{7,40}")
-# SHA-256 (LF line endings) of the review-verdict schema shipped before `commit` and `not_checked`.
-ORIGINAL_VERDICT_SCHEMA_SHA256 = "ee7cd739c6b0e8d308aa338197ea80cb3ea2a804638a9055f08bae23c4174368"
+# SHA-256 (LF line endings) of the review-verdict schemas shipped earlier; `upgrade` refreshes these.
+SHIPPED_VERDICT_SCHEMA_SHA256 = (
+    "ee7cd739c6b0e8d308aa338197ea80cb3ea2a804638a9055f08bae23c4174368",  # before `commit` and `not_checked`
+    "61512ff1f334882f95e0428959be82b0054bc0f85aa10237bf97a95928114bf7",  # before the finding field `external`
+)
+# The orchestrator role shipped before findings stopped being logged as debt; not a project customization.
+PREVIOUS_ORCHESTRATOR_SHA256 = "9f221139ea8b0e5425a6871542b4dcada74145c8a2ec7174d10a8ed97e1f064b"
+# What a P2 may wait on; anything else is fixed in the change that finds it.
+EXTERNAL_KINDS = ("person", "provider", "device", "date")
 DEFAULT_PROGRESS_MAX_LINES = 45
 DEFAULT_INDEX_MAX_LINES = 120
 PROGRESS_ARCHIVE_REL = ".harness/PROGRESS_ARCHIVE.md"
@@ -3255,13 +3262,22 @@ def cmd_verify(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def append_review_debt(root: Path, task_id: str, findings: list[dict[str, Any]]) -> int:
-    """Append P2 findings to .harness/TECH_DEBT.md under '## From reviews', skipping lines already present."""
+    """Append the P2 findings that wait on something external to .harness/TECH_DEBT.md under '## From reviews'.
+
+    Lines already present are skipped.
+    """
     wanted: list[str] = []
     for f in findings:
-        if f.get("severity") != "P2":
+        if f.get("severity") != "P2" or "external" not in f:
             continue
-        where = f["file"].strip() + (f":{f['line']}" if "line" in f else "")
-        line = f"- [{task_id}] {where} — {' '.join(f['issue'].split())} (fix: {' '.join(f['recommendation'].split())})"
+        ext = f["external"]
+        file, issue, fix, owner, close_when = (
+            " ".join(text.split())
+            for text in (f["file"], f["issue"], f["recommendation"], ext["owner"], ext["close_when"])
+        )
+        where = file + (f":{f['line']}" if "line" in f else "")
+        line = (f"- [{task_id}] {where} — {issue} (fix: {fix}; waiting on {ext['kind']}: {owner}; "
+                f"closes when: {close_when})")
         if line not in wanted:
             wanted.append(line)
     debt = root / ".harness" / "TECH_DEBT.md"
@@ -3275,7 +3291,7 @@ def append_review_debt(root: Path, task_id: str, findings: list[dict[str, Any]])
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1
-    lines[end:end] = new
+    lines[end:end] = ([""] if end == start + 1 else []) + new
     debt.parent.mkdir(parents=True, exist_ok=True)
     debt.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return len(new)
@@ -3411,8 +3427,8 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                 unchecked.append(k)
 
     findings = verdict.get("findings")
-    p0_count = p1_count = p2_count = 0
-    allowed_finding_keys = {"severity", "file", "line", "issue", "recommendation"}
+    p0_count = p1_count = p2_count = p2_external = 0
+    allowed_finding_keys = {"severity", "file", "line", "issue", "recommendation", "external"}
     if not isinstance(findings, list):
         errors.append("findings must be an array")
     else:
@@ -3437,12 +3453,34 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                 p2_count += 1
             else:
                 errors.append(f"findings[{idx}].severity must be P0, P1, or P2 (got {sev!r})")
+            if "external" not in f:
+                continue
+            if sev in ("P0", "P1"):
+                errors.append(f"findings[{idx}]: a {sev} always blocks and cannot be `external`")
+            elif sev == "P2":
+                p2_external += 1
+            ext = f["external"]
+            if not isinstance(ext, dict) or set(ext) != {"kind", "owner", "close_when"}:
+                errors.append(f"findings[{idx}].external must be an object with exactly kind, owner and close_when")
+                continue
+            if not isinstance(ext["kind"], str) or ext["kind"] not in EXTERNAL_KINDS:
+                errors.append(f"findings[{idx}].external.kind must be one of {', '.join(EXTERNAL_KINDS)} (got {ext['kind']!r})")
+            for req_k in ("owner", "close_when"):
+                if not isinstance(ext[req_k], str) or not ext[req_k].strip():
+                    errors.append(f"findings[{idx}].external.{req_k} must be a non-empty string")
 
+    p2_open = p2_count - p2_external
     if not errors:
         if decision == "APPROVE":
             if p0_count > 0 or p1_count > 0:
                 errors.append(
                     f"Invariant violation: APPROVE is forbidden with blocking findings (P0={p0_count}, P1={p1_count})."
+                )
+            if p2_open > 0:
+                errors.append(
+                    f"Invariant violation: APPROVE is forbidden with {p2_open} P2 finding(s) still to fix. Return "
+                    "CHANGES_REQUESTED so they are fixed in this change, or fill in `external` when one depends on "
+                    "another person, a provider, a device or a date."
                 )
             if failed_checks:
                 errors.append(
@@ -3454,9 +3492,10 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                     "An incomplete review cannot approve."
                 )
         elif decision == "CHANGES_REQUESTED":
-            if p0_count == 0 and p1_count == 0:
+            if p0_count == 0 and p1_count == 0 and p2_open == 0:
                 errors.append(
-                    "Invariant violation: CHANGES_REQUESTED must include at least one P0 or P1 finding."
+                    "Invariant violation: CHANGES_REQUESTED must include at least one finding to fix: "
+                    "a P0, a P1, or a P2 without `external`."
                 )
 
     # The commit the reviewer read (`commit`) and the one the main session sent (--commit).
@@ -3494,7 +3533,7 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
         return 3
 
     if decision == "CHANGES_REQUESTED" and cycle >= max_cycles:
-        print(f"ESCALATE: {task_id} reached max review cycles ({cycle}/{max_cycles}) with unresolved blockers (P0={p0_count}, P1={p1_count}). Human intervention required.")
+        print(f"ESCALATE: {task_id} reached max review cycles ({cycle}/{max_cycles}) with findings still to fix (P0={p0_count}, P1={p1_count}, P2={p2_open}). Human intervention required.")
         return 3
 
     if decision == "APPROVE" and not named:
@@ -3521,15 +3560,17 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                 f"{', '.join(untracked[:3])}{more}. If they belong to this change, commit and re-review them.\n"
             )
 
-    if p2_count > 5:
+    append = getattr(args, "append_debt", False)
+    if decision == "APPROVE" and p2_external and not append:
         sys.stderr.write(
-            f"WARNING: {p2_count} P2 findings; REVIEW.md caps P2 findings at five. Ask the reviewer to keep the five that matter most.\n"
+            f"WARNING: {p2_external} item(s) waiting on something external were not recorded; "
+            "run again with --append-debt.\n"
         )
     print(f"VALID VERDICT: {task_id} cycle {cycle}/{max_cycles} -> {decision} (P0={p0_count}, P1={p1_count}, P2={p2_count})")
-    if getattr(args, "append_debt", False) and decision == "APPROVE":
+    if append and decision == "APPROVE":
         debt_root = Path(args.target).resolve() if getattr(args, "target", "") else resolve_repo_root()
         added = append_review_debt(debt_root, str(task_id), findings)
-        print(f"Appended {added} new P2 finding(s) to .harness/TECH_DEBT.md")
+        print(f"Appended {added} new external item(s) to .harness/TECH_DEBT.md")
     return 0
 
 
@@ -3773,6 +3814,117 @@ def find_harness_root(start: Path) -> Path | None:
     return None
 
 
+_WAITING_RE = re.compile(rf"waiting on (?:{'|'.join(EXTERNAL_KINDS)}):", re.IGNORECASE)
+_CLOSED_STATUS_RE = re.compile(r"(?:closed|done|fixed|resolved|cerrad[oa]|resuelt[oa]|corregid[oa]|hech[oa]|list[oa])\b")
+_CLOSED_HEADING_RE = re.compile(r"\b(?:closed|done|resolved|fixed|cerrados|resueltos|corregidos|hechos)\b", re.IGNORECASE)
+# "Not done" or "Open, to be fixed" name open items.
+_OPEN_HEADING_RE = re.compile(r"\b(?:not|no|open|to be|sin|abiertos|pendientes)\b", re.IGNORECASE)
+_STRUCK_RE = re.compile(r"~~(?:(?!~~).)+~~[.\s]*")
+
+
+def markdown_prose(text: str) -> list[str]:
+    """Lines of a markdown text with fenced code and HTML comments blanked (line numbers are kept)."""
+    out: list[str] = []
+    fence = ""
+    comment = False
+    for line in text.splitlines():
+        if fence:
+            closing = line.strip()
+            if closing.startswith(fence) and not closing.strip(fence[0]):
+                fence = ""
+            out.append("")
+            continue
+        if comment:
+            if "-->" not in line:
+                out.append("")
+                continue
+            line = line.split("-->", 1)[1]
+            comment = False
+        opening = re.match(r"\s*(`{3,}(?=[^`]*$)|~{3,})", line)
+        if opening:
+            fence = opening.group(1)
+            out.append("")
+            continue
+        while True:
+            # A `<!--` quoted in inline code is text, not a comment.
+            start = _INLINE_CODE_RE.sub(lambda m: "x" * len(m.group()), line).find("<!--")
+            if start < 0:
+                break
+            end = line.find("-->", start + 4)
+            if end < 0:
+                line, comment = line[:start], True
+                break
+            line = line[:start] + line[end + 3:]
+        out.append(line)
+    return out
+
+
+def count_open_debt(text: str) -> dict[str, int]:
+    """Open items of TECH_DEBT.md, split into those to fix and those waiting on something external."""
+    counts = {"to_fix": 0, "external": 0}
+    lines = markdown_prose(text)
+    closed_level = 0  # heading level of the closed section we are in
+    item_indent: int | None = None  # indent of the current list item; deeper list lines are its details
+
+    def is_separator(line: str) -> bool:
+        return "|" in line and "-" in line and not line.strip().strip("|:- \t")
+
+    def add(item: str) -> None:
+        counts["external" if _WAITING_RE.search(item) else "to_fix"] += 1
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        heading = re.match(r" {0,3}(#{1,6})(?:\s+(.*))?$", line)
+        if heading:
+            level, title = len(heading.group(1)), heading.group(2) or ""
+            if closed_level and level <= closed_level:
+                closed_level = 0
+            if not closed_level and _CLOSED_HEADING_RE.search(title) and not _OPEN_HEADING_RE.search(title):
+                closed_level = level
+            item_indent = None
+            continue
+        if closed_level:
+            continue
+        if stripped.startswith("|"):
+            item_indent = None
+            if is_separator(line) or (index + 1 < len(lines) and is_separator(lines[index + 1])):
+                continue
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", stripped.strip("|"))]
+            status = re.sub(r"^[\W_]+", "", re.sub(r"[_*`~]", "", cells[-1])).lower()
+            filled = [c for c in cells if c]
+            if (not filled or cells[0] == "_TBD_" or "No P2 items logged yet" in stripped
+                    or _CLOSED_STATUS_RE.match(status) or all(_STRUCK_RE.fullmatch(c) for c in filled)):
+                continue
+            add(stripped)
+            continue
+        entry = re.match(r"([ \t]*)[-*][ \t]+(.*)$", line)
+        if entry and not re.fullmatch(r"([-*])(?:[ \t]*\1){2,}", stripped):
+            indent = len(entry.group(1).expandtabs(4))
+            if item_indent is not None and indent > item_indent:
+                continue
+            item_indent = indent
+            content = entry.group(2).strip()
+            ticked = re.match(r"\[([ xX])\](?:\s+|$)", content)
+            if ticked:
+                content = content[ticked.end():]
+            if content and not (ticked and ticked.group(1) != " ") and not _STRUCK_RE.fullmatch(content):
+                add(content)
+            continue
+        if not line[0].isspace():
+            item_indent = None
+    return counts
+
+
+def open_debt(root: Path) -> dict[str, int]:
+    try:
+        text = (root / ".harness" / "TECH_DEBT.md").read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        text = ""
+    return count_open_debt(text)
+
+
 def collect_brief(root: Path) -> dict[str, Any]:
     policy = load_policy(root)
     try:
@@ -3818,6 +3970,7 @@ def collect_brief(root: Path) -> dict[str, Any]:
         "dirty_paths": dirty,
         "policy": {key: written[key] for key in BRIEF_POLICY_KEYS if written.get(key) not in (None, "")},
         "next": next_package,
+        "debt": open_debt(root),
         "progress": {
             "present": (root / ".harness" / "PROGRESS.md").is_file(),
             "lines": [clip(ln) for ln in shown],
@@ -3862,6 +4015,11 @@ def render_brief(data: dict[str, Any]) -> str:
     if data["policy"]:
         out.append("Policy: " + ", ".join(f"{k}={v}" for k, v in data["policy"].items()))
     out += render_next_package(data["next"])
+    debt = data["debt"]
+    parts = [f"{debt[key]} {label}" for key, label in (("to_fix", "to fix"), ("external", "waiting on something external"))
+             if debt[key]]
+    if parts:
+        out.append(f"Open debt: {', '.join(parts)} (.harness/TECH_DEBT.md)")
     progress = data["progress"]
     out.append("")
     if progress["present"]:
@@ -5319,7 +5477,10 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
         if role_id in ROLE_TO_SKILL:
             wanted.append(ROLE_TO_SKILL[role_id])
         shipped = templates_dir / "harness" / "roles" / role_p.name
-        if not shipped.is_file() or shipped.read_text(encoding="utf-8") != role_p.read_text(encoding="utf-8"):
+        text = role_p.read_text(encoding="utf-8")
+        if role_p.name == "01-orchestrator.md" and hashlib.sha256(text.encode("utf-8")).hexdigest() == PREVIOUS_ORCHESTRATOR_SHA256:
+            continue
+        if not shipped.is_file() or shipped.read_text(encoding="utf-8") != text:
             customized.append(role_p.name)
     repl = {"{{PROJECT_NAME}}": project_name, "{{MAX_REVIEW_CYCLES}}": max_cycles}
     for skill_name in ["skillify", *KNOWLEDGE_PROJECT_SKILLS, *wanted]:
@@ -5388,7 +5549,7 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
 
 
 def upgrade_verdict_schema(target_dir: Path, templates_dir: Path, dry_run: bool) -> int:
-    """Refresh the verdict schema only when the project's copy is the original shipped one."""
+    """Refresh the verdict schema only when the project's copy is one of the shipped ones, unchanged."""
     rel = ".harness/contracts/review-verdict.schema.json"
     dst = target_dir / rel
     if not dst.is_file():
@@ -5398,20 +5559,60 @@ def upgrade_verdict_schema(target_dir: Path, templates_dir: Path, dry_run: bool)
     if current == shipped:
         print(f"  [unchanged] {rel}")
         return 0
-    if hashlib.sha256(current).hexdigest() == ORIGINAL_VERDICT_SCHEMA_SHA256:
+    if hashlib.sha256(current).hexdigest() in SHIPPED_VERDICT_SCHEMA_SHA256:
         if not dry_run:
             dst.write_bytes(shipped)
         print(f"  [{'would update' if dry_run else 'updated'}] {rel}")
         return 1
     print(f"  [kept] {rel} has local changes")
     try:
-        has_commit = "commit" in json.loads(current.decode("utf-8-sig"))["properties"]
+        props = json.loads(current.decode("utf-8-sig"))["properties"]
     except (ValueError, KeyError, TypeError):
-        has_commit = False
-    if not has_commit:
-        print('  Hint: add to that schema the optional "commit" string (^[0-9a-f]{7,40}$) '
-              'and the check value "not_checked".')
+        props = {}
+    if not isinstance(props, dict):
+        props = {}
+    try:
+        has_external = "external" in props["findings"]["items"]["properties"]
+    except (KeyError, TypeError):
+        has_external = False
+    missing = [text for present, text in (
+        ("commit" in props, 'the optional "commit" string (^[0-9a-f]{7,40}$)'),
+        ("not_checked" in json.dumps(props.get("checks")), 'the check value "not_checked"'),
+        (has_external, 'the optional finding field "external"'),
+    ) if not present]
+    if missing:
+        print(f"  Hint: add to that schema {', '.join(missing)} (see {templates_dir / 'harness' / 'contracts' / dst.name}).")
     return 0
+
+
+_P2_RE = re.compile(r"\bP2\b")
+_DEBT_WORDS_RE = re.compile(r"TECH_DEBT|\bdebt\b|deuda|non-blocking|no[ -]bloque|\bfive\b|\bcinco\b", re.IGNORECASE)
+
+
+def debt_wording_lines(target_dir: Path) -> list[str]:
+    """`path:line: text` for project-owned lines that still treat P2 findings as debt."""
+    paths = [target_dir / "AGENTS.md", target_dir / "REVIEW.md", target_dir / ".harness" / "TECH_DEBT.md",
+             *sorted((target_dir / ".harness" / "roles").glob("*.md")),
+             *(target_dir / ".agents" / "skills" / name / "SKILL.md" for name in ("glossary", "project-knowledge"))]
+    found: list[str] = []
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        rel = path.relative_to(target_dir).as_posix()
+        for number, line in enumerate(lines, 1):
+            # Only the introduction of TECH_DEBT.md: its items are records, not rules.
+            if rel == ".harness/TECH_DEBT.md" and re.match(r"\s*(?:[-*]\s|\||##)", line):
+                break
+            text = line.strip()
+            mention = _P2_RE.search(text)
+            if mention and _DEBT_WORDS_RE.search(text):
+                # Long lines are cut around the mention, which is the part to edit.
+                if mention.start() > BRIEF_LINE_CHARS // 2:
+                    text = "..." + text[mention.start() - 40:]
+                found.append(f"{rel}:{number}: {clip(text)}")
+    return found
 
 
 def cmd_upgrade(args: argparse.Namespace) -> int:
@@ -5425,6 +5626,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
     skill_root = find_skill_root()
     templates_dir = skill_root / "templates"
+    # Hints quote project lines, which a Windows console may not be able to encode.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
 
     runtime_files = list(RUNTIME_FILES)
 
@@ -5531,6 +5735,13 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         ensure_cache_ignored(target_dir)
     if not (target_dir / INDEX_REL).is_file():
         print(f"\nHint: {INDEX_REL} is missing. Ask your agent to write it, one `path — what lives there` line per path.")
+    stale_wording = debt_wording_lines(target_dir)
+    if stale_wording:
+        print("\nHint: these lines still treat P2 as debt. Every finding, P2 included, is now fixed in the change that "
+              "finds it;\nonly a P2 waiting on another person, a provider, a device or a date stays in "
+              ".harness/TECH_DEBT.md. Edit them:")
+        for entry in stale_wording:
+            print(f"  {entry}")
 
     if args.dry_run:
         print(f"\nDry run complete ({updated} planned change(s)). Would run sync and smoke-test.")
@@ -5883,11 +6094,16 @@ def run_project_suite(repo: Path) -> None:
     valid_approve = json.dumps({
         "task_id": "T-001", "cycle": 1, "verdict": "APPROVE",
         "checks": {"acceptance_criteria": "pass", "security_and_boundaries": "pass", "error_handling_and_edge_cases": "pass", "ponytail_simplicity": "pass"},
-        "findings": [{"severity": "P2", "file": "src/app.ts", "line": 12, "issue": "Minor naming", "recommendation": "Rename helper"}],
+        "findings": [{"severity": "P2", "file": "src/app.ts", "line": 12, "issue": "Fails on old devices", "recommendation": "Test on one",
+                      "external": {"kind": "device", "owner": "Owner", "close_when": "tested on the device"}}],
         "summary": "Clean.",
     })
     assert_true(run_harness_sub(engine, ["validate-verdict", "--max-cycles", "3"], stdin_text=valid_approve).returncode == 0, "rejected valid APPROVE")
     assert_true(run_harness_sub(engine, ["validate-verdict"], stdin_text=f"```json\n{valid_approve}\n```").returncode == 0, "rejected markdown-fenced APPROVE")
+
+    unfixed_p2 = json.loads(valid_approve)
+    del unfixed_p2["findings"][0]["external"]
+    assert_true(run_harness_sub(engine, ["validate-verdict"], stdin_text=json.dumps(unfixed_p2)).returncode == 1, "allowed APPROVE with a P2 to fix")
 
     bad_approve_p1 = json.dumps({
         "task_id": "T-001", "cycle": 1, "verdict": "APPROVE",
@@ -5911,7 +6127,7 @@ def run_project_suite(repo: Path) -> None:
         "findings": [],
         "summary": "No findings.",
     })
-    assert_true(run_harness_sub(engine, ["validate-verdict"], stdin_text=bad_changes).returncode == 1, "allowed CHANGES_REQUESTED without P0/P1")
+    assert_true(run_harness_sub(engine, ["validate-verdict"], stdin_text=bad_changes).returncode == 1, "allowed CHANGES_REQUESTED with nothing to fix")
 
     max_cycle_req = json.dumps({
         "task_id": "T-001", "cycle": 3, "verdict": "CHANGES_REQUESTED",
@@ -6266,8 +6482,8 @@ def run_verification_selftests(tmp_base: Path) -> None:
     review_txt = review_p.read_text(encoding="utf-8")
     if "Failure in this project means: someone sees another user's data. That is always P0 or P1." not in review_txt or "{{" in review_txt:
         fail("REVIEW.md did not render --review-failure")
-    if len(review_txt.split()) > 150 or "at most five P2" not in review_txt:
-        fail("REVIEW.md must stay short and cap P2 findings")
+    if len(review_txt.split()) > 150 or "Every finding, P2 included" not in review_txt:
+        fail("REVIEW.md must stay short and ask what every finding breaks")
     review_p.write_text(review_txt + "\nOWNER_EDIT_MARKER\n", encoding="utf-8")
     make("review", force=True)
     if "OWNER_EDIT_MARKER" not in review_p.read_text(encoding="utf-8"):
@@ -6287,7 +6503,7 @@ def run_verification_selftests(tmp_base: Path) -> None:
         fail("task-execution skill must use validate-verdict --append-debt")
     print("PASS: REVIEW.md renders the failure text and is never overwritten; reviewer skills use it")
 
-    # 4. validate-verdict: P2 cap warning and --append-debt
+    # 4. validate-verdict: warning for unrecorded external items and --append-debt
     def verdict(decision: str, findings: list[dict[str, Any]]) -> str:
         return json.dumps({
             "task_id": "T-001", "cycle": 1, "verdict": decision, "summary": "ok", "findings": findings,
@@ -6296,7 +6512,8 @@ def run_verification_selftests(tmp_base: Path) -> None:
         })
 
     def p2(n: int) -> dict[str, Any]:
-        return {"severity": "P2", "file": f"src/f{n}.py", "line": n, "issue": f"naming {n}", "recommendation": f"rename {n}"}
+        return {"severity": "P2", "file": f"src/f{n}.py", "line": n, "issue": f"slow {n}", "recommendation": f"cache {n}",
+                "external": {"kind": "provider", "owner": "Acme", "close_when": "the API ships"}}
 
     def vv(*extra: str, text: str) -> subprocess.CompletedProcess[str]:
         return run_harness_sub(engine_of(rv), ["validate-verdict", "--target", str(rv), *extra, "-"], stdin_text=text)
@@ -6305,22 +6522,22 @@ def run_verification_selftests(tmp_base: Path) -> None:
     debt_before = debt_p.read_text(encoding="utf-8")
     r = vv(text=verdict("APPROVE", [p2(i) for i in range(1, 8)]))
     if r.returncode != 0 or "WARNING" not in r.stderr or debt_p.read_text(encoding="utf-8") != debt_before:
-        fail(f"more than five P2 must warn, exit 0 and not touch TECH_DEBT without --append-debt: {r.returncode} {r.stderr!r}")
+        fail(f"unrecorded external items must warn, exit 0 and not touch TECH_DEBT: {r.returncode} {r.stderr!r}")
     r = vv("--append-debt", text=verdict("APPROVE", [p2(i) for i in range(1, 4)]))
     debt_now = debt_p.read_text(encoding="utf-8")
-    if r.returncode != 0 or "## From reviews" not in debt_now or "- [T-001] src/f2.py:2 — naming 2 (fix: rename 2)" not in debt_now:
+    if r.returncode != 0 or "## From reviews" not in debt_now or "- [T-001] src/f2.py:2 — slow 2 (fix: cache 2; waiting on provider: Acme; closes when: the API ships)" not in debt_now:
         fail(f"--append-debt did not append P2 findings: {r.returncode} {r.stderr!r} {debt_now!r}")
-    if "caps P2 findings" in r.stderr:
-        fail("no P2 cap warning expected for three P2 findings")
+    if "WARNING: 3 item(s)" in r.stderr or "not recorded" in r.stderr:
+        fail("no unrecorded-items warning expected with --append-debt")
     r = vv("--append-debt", text=verdict("APPROVE", [p2(i) for i in range(1, 5)]))
     after = debt_p.read_text(encoding="utf-8")
-    if after.count("- [T-001]") != 4 or after.count("## From reviews") != 1 or after.count("naming 2") != 1:
+    if after.count("- [T-001]") != 4 or after.count("## From reviews") != 1 or after.count("slow 2") != 1:
         fail(f"--append-debt must be idempotent and add only new lines: {after!r}")
     blocker = {"severity": "P1", "file": "src/x.py", "issue": "bug", "recommendation": "fix"}
     r = vv("--append-debt", text=verdict("CHANGES_REQUESTED", [blocker, p2(9)]))
     if r.returncode != 0 or debt_p.read_text(encoding="utf-8") != after:
         fail("a CHANGES_REQUESTED verdict must append nothing")
-    print("PASS: validate-verdict warns above five P2 findings and --append-debt logs P2 debt once, on APPROVE only")
+    print("PASS: validate-verdict warns on unrecorded external items and --append-debt logs them once, on APPROVE only")
 
     # 5. verify skill is project-owned
     vs = rv / ".agents" / "skills" / "verify" / "SKILL.md"
@@ -7502,7 +7719,8 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
         return json.dumps({
             "task_id": "T-001", "cycle": 1, "verdict": decision, "summary": "ok",
             "findings": findings if findings is not None else [
-                {"severity": "P2", "file": "src/app.py", "issue": "naming", "recommendation": "rename"}],
+                {"severity": "P2", "file": "src/app.py", "issue": "slow", "recommendation": "cache",
+                 "external": {"kind": "date", "owner": "Owner", "close_when": "after the release"}}],
             "checks": {"acceptance_criteria": check, "security_and_boundaries": "pass",
                        "error_handling_and_edge_cases": "pass", "ponytail_simplicity": "pass"},
             **extra,
@@ -7549,7 +7767,7 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
     for text, extra in ((verdict(commit=head), ()), (verdict(), ("--commit", head)),
                         (verdict(commit=head), ("--commit", head[:8])),
                         (verdict(commit=head[:7]), ("--commit", head))):
-        if expect(proj, 0, text, *extra).stderr:
+        if expect(proj, 0, text, "--append-debt", *extra).stderr:
             fail(f"a current approval must not warn: {extra}")
     print("PASS: an APPROVE for the current commit passes via commit, --commit and short SHAs")
 
@@ -7579,7 +7797,7 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
     head = run_git(proj, "rev-parse", "HEAD")
     for rel in REVIEW_BOOKKEEPING:
         write(proj, rel, (proj / rel).read_text(encoding="utf-8") + "\n" if (proj / rel).is_file() else "x\n")
-    if expect(proj, 0, verdict(), "--commit", head).stderr:
+    if expect(proj, 0, verdict(), "--commit", head, "--append-debt").stderr:
         fail("bookkeeping files must not warn, not even an untracked archive")
     commit(proj, "chore: bookkeeping")
     write(proj, "src/año new.py", "NEW = 1\n")
@@ -7637,14 +7855,19 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
         fail("the stale report must count every file")
     print("PASS: paths with spaces and accents are reported; long lists are shortened")
 
-    # 8. upgrade: original schema refreshed, custom schema kept
+    # 8. upgrade: shipped schemas refreshed, custom schema kept
     old = make("rb-upgrade")
     schema_p = old / ".harness" / "contracts" / "review-verdict.schema.json"
     current = schema_p.read_bytes().replace(b"\r\n", b"\n")
-    original = current.replace(b', "not_checked"', b"")
+    start = current.index(b',\n          "external": {')
+    end = current.index(b'\n        }\n      }\n    },\n    "summary"')
+    previous = current[:start] + current[end:]
+    if hashlib.sha256(previous).hexdigest() != SHIPPED_VERDICT_SCHEMA_SHA256[1]:
+        fail("the schema template differs from the previous one by more than external")
+    original = previous.replace(b', "not_checked"', b"")
     start, end = original.index(b'    "commit": {'), original.index(b'    "checks": {')
     original = original[:start] + original[end:]
-    if hashlib.sha256(original).hexdigest() != ORIGINAL_VERDICT_SCHEMA_SHA256:
+    if hashlib.sha256(original).hexdigest() != SHIPPED_VERDICT_SCHEMA_SHA256[0]:
         fail("the schema template differs from the original by more than commit and not_checked")
 
     def upgrade(*extra: str) -> str:
@@ -7663,13 +7886,23 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
     upgrade()
     if schema_p.read_bytes() != current:
         fail("upgrade must refresh the original schema")
+    schema_p.write_bytes(previous)
+    upgrade()
+    if schema_p.read_bytes() != current:
+        fail("upgrade must refresh the previous schema")
     custom = original + b"\n"
     schema_p.write_bytes(custom)
     for extra in (("--dry-run",), ()):
         out = upgrade(*extra)
-        if schema_p.read_bytes() != custom or '"not_checked"' not in out or '"commit"' not in out:
+        if schema_p.read_bytes() != custom or any(t not in out for t in ('"not_checked"', '"commit"', '"external"')):
             fail(f"upgrade must keep a customized schema and hint at the additions: {out}")
-    print("PASS: upgrade refreshes the original verdict schema and keeps a customized one with a hint")
+    for text, named, silent in ((previous + b"\n", ('"external"',), ('"commit"', '"not_checked"')),
+                                (current + b"\n", (), ("add to that schema",))):
+        schema_p.write_bytes(text)
+        out = upgrade()
+        if any(t not in out for t in named) or any(t in out for t in silent):
+            fail(f"the schema hint must name only what is missing: {out}")
+    print("PASS: upgrade refreshes the shipped verdict schemas and keeps a customized one with a hint")
 
     # 9. the rendered skill
     senior = (old / ".agents" / "skills" / "senior-review" / "SKILL.md")
@@ -7679,6 +7912,232 @@ def run_review_binding_selftests(tmp_base: Path) -> None:
         if token not in text:
             fail(f"senior-review skill is missing {token!r}")
     print("PASS: the senior-review skill carries the request template, the time limit and --commit")
+
+
+def run_no_debt_selftests(tmp_base: Path) -> None:
+    """Findings are fixed in the change: validator matrix, external items, brief count, upgrade hints, texts."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, topology: str = "solo") -> Path:
+        proj = tmp_base / name
+        if cmd_bootstrap(argparse.Namespace(
+            target=str(proj), project=name, topology=topology, skills="none", autonomy="balanced", max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+        )) != 0:
+            fail(f"bootstrap failed for no-debt fixture {name}")
+        return proj
+
+    def run(*sub_args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), *sub_args], input=stdin,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    proj = make("nd")
+    debt_p = proj / ".harness" / "TECH_DEBT.md"
+
+    def vv(decision: str, findings: list[Any], *extra: str, cycle: int = 1) -> subprocess.CompletedProcess[str]:
+        text = json.dumps({
+            "task_id": "T-001", "cycle": cycle, "verdict": decision, "summary": "ok", "findings": findings,
+            "checks": {"acceptance_criteria": "pass", "security_and_boundaries": "pass",
+                       "error_handling_and_edge_cases": "pass", "ponytail_simplicity": "pass"},
+        })
+        res = run("validate-verdict", "--target", str(proj), "--max-cycles", "3", *extra, "-", stdin=text)
+        if "Traceback" in res.stderr:
+            fail(f"validate-verdict crashed on {findings}: {res.stderr}")
+        return res
+
+    def finding(severity: str, ext: Any = None, **changes: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"severity": severity, "file": "src/x.py", "line": 3, "issue": "issue", "recommendation": "fix it"}
+        if ext is not None:
+            out["external"] = ext
+        out.update(changes)
+        return out
+
+    ext = {"kind": "provider", "owner": "Acme", "close_when": "the API ships"}
+
+    # 1. verdict x findings matrix
+    sets = ([], [finding("P2")], [finding("P2", ext)], [finding("P2"), finding("P2", ext)],
+            [finding("P1")], [finding("P1", ext)])
+    for decision, wanted in (("APPROVE", (0, 1, 0, 1, 1, 1)), ("CHANGES_REQUESTED", (1, 0, 1, 0, 0, 1)),
+                             ("BLOCKED", (3, 3, 3, 3, 3, 1))):
+        for findings, want in zip(sets, wanted):
+            res = vv(decision, findings)
+            if res.returncode != want:
+                fail(f"{decision} {findings}: expected exit {want}, got {res.returncode} {res.stdout!r} {res.stderr!r}")
+    if "1 P2 finding(s) still to fix" not in vv("APPROVE", [finding("P2")]).stderr:
+        fail("a rejected APPROVE must say how many P2 are left and what to do")
+    res = vv("CHANGES_REQUESTED", [finding("P2")], cycle=3)
+    if res.returncode != 3 or "P2=1" not in res.stdout:
+        fail(f"P2 findings at the cycle cap must escalate and be counted: {res.returncode} {res.stdout!r}")
+    print("PASS: every finding, P2 included, must be fixed unless it is external; P0/P1 cannot be external")
+
+    # 2. malformed external
+    bad: list[Any] = [
+        {"kind": "provider", "owner": "Acme"}, {**ext, "extra": 1}, {**ext, "owner": "  "}, {**ext, "close_when": 5},
+        {**ext, "kind": "time"}, {**ext, "kind": ["provider"]}, {**ext, "kind": {}}, {**ext, "kind": None},
+        "provider", [], 7,
+    ]
+    for value in bad + [None]:
+        item = finding("P2")
+        item["external"] = value
+        for decision in ("APPROVE", "CHANGES_REQUESTED"):
+            res = vv(decision, [item])
+            if res.returncode != 1 or "external" not in res.stderr:
+                fail(f"malformed external {value!r} must be invalid: {res.returncode} {res.stderr!r}")
+    schema = json.loads((proj / ".harness" / "contracts" / "review-verdict.schema.json").read_text(encoding="utf-8"))
+    rule = schema["properties"]["findings"]["items"]["properties"]["external"]
+    if tuple(rule["properties"]["kind"]["enum"]) != EXTERNAL_KINDS or set(rule["required"]) != set(ext):
+        fail("the schema and the validator disagree on external")
+    print("PASS: a malformed external is rejected without a traceback; schema and validator agree")
+
+    # 3. --append-debt
+    res = vv("APPROVE", [finding("P2", ext)])
+    if res.returncode != 0 or "not recorded" not in res.stderr:
+        fail(f"an APPROVE with external items and no --append-debt must warn: {res.stderr!r}")
+    before = debt_p.read_bytes()
+    vv("CHANGES_REQUESTED", [finding("P1"), finding("P2", ext)], "--append-debt")
+    if debt_p.read_bytes() != before:
+        fail("CHANGES_REQUESTED must record nothing")
+    messy = finding("P2", {"kind": "person", "owner": "Ana\n  Diaz", "close_when": "they\tanswer"},
+                    issue="slow\nquery", recommendation="add\n index")
+    line = "- [T-001] src/x.py:3 — slow query (fix: add index; waiting on person: Ana Diaz; closes when: they answer)"
+    for _ in range(2):
+        if vv("APPROVE", [messy], "--append-debt").returncode != 0:
+            fail("--append-debt failed")
+    if debt_p.read_text(encoding="utf-8").splitlines().count(line) != 1:
+        fail(f"--append-debt must add the line once: {debt_p.read_text(encoding='utf-8')!r}")
+    res = vv("APPROVE", [finding("P2", ext, line=n) for n in range(1, 8)], "--append-debt")
+    if res.returncode != 0 or "WARNING: 7" in res.stderr or "five" in res.stderr:
+        fail(f"there is no cap on external items: {res.stderr!r}")
+    print("PASS: --append-debt records external items once, in one line, on APPROVE only")
+
+    # 4. brief counts
+    def brief() -> tuple[dict[str, int], str]:
+        data = json.loads(run("brief", "--target", str(proj), "--json").stdout)
+        return data["debt"], run("brief", "--target", str(proj)).stdout
+
+    def check_debt(text: str | bytes | None, to_fix: int, external: int, label: str) -> None:
+        if text is None:
+            debt_p.unlink(missing_ok=True)
+        else:
+            debt_p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        counts, out = brief()
+        parts = [f"{n} {what}" for n, what in ((to_fix, "to fix"), (external, "waiting on something external")) if n]
+        printed = f"Open debt: {', '.join(parts)} (.harness/TECH_DEBT.md)" if parts else ""
+        if counts != {"to_fix": to_fix, "external": external} or (printed not in out if printed else "Open debt" in out):
+            fail(f"brief debt for {label}: expected {to_fix}/{external}, got {counts} {out!r}")
+
+    templates = find_skill_root() / "templates"
+    check_debt((templates / "harness" / "TECH_DEBT.md.tmpl").read_text(encoding="utf-8"), 0, 0, "the new template")
+    header = "| Date | Task | File / Area | Finding (`P2`) | Status |\n| :--- | :--- | :--- | :--- | :--- |\n"
+    check_debt(f"# Debt\n\n{header}| _TBD_ | _—_ | _—_ | _No P2 items logged yet._ | _open_ |\n", 0, 0, "the old placeholder")
+    mixed = f"""# Debt
+<!--
+- in a comment
+-->
+{header}| 1 | T-001 | a | open one | open |
+| 2 | T-001 | b | done | **Closed** 2026-01-02 |
+| 3 | T-001 | c | done | `resuelta` |
+| 4 | T-001 | d | open two | pendiente |
+| ~~5~~ | ~~T-001~~ | ~~e~~ | ~~struck~~ | ~~open~~ |
+
+- bullet one, mentions `<!--` in code
+  - a detail of bullet one
+      * a deeper detail
+* [ ] open box
+- [x] ticked box
+  - a detail of the ticked box
+- ~~struck line~~
+- [T-002] f — i (fix: r; waiting on provider: Acme; closes when: c)
+
+```
+- inside a fence
+```
+
+## Cerrados
+- old
+### Older
+| 9 | T-001 | z | old | open |
+
+## Still not done
+- reopened
+"""
+    check_debt(mixed, 5, 1, "a mixed old-format file")
+    check_debt(mixed.replace("\n", "\r\n"), 5, 1, "CRLF")
+    check_debt(b"- caf\xe9 pendiente\n", 1, 0, "a non UTF-8 file")
+    check_debt("- x (waiting on date: Owner)\n", 0, 1, "only external items")
+    check_debt(None, 0, 0, "a missing file")
+    print("PASS: brief counts open debt to fix and waiting on something external")
+
+    # 5. upgrade hints for project-owned lines; files stay untouched
+    old = make("nd-old", "4")
+    stale = {
+        "AGENTS.md": "# Rules\n\n`P0`/`P1` block, `P2` goes to `.harness/TECH_DEBT.md`.\n"
+                     f"{'Every task needs a verdict. ' * 10}P0/P1 bloquean, P2 va a `.harness/TECH_DEBT.md`\n",
+        "REVIEW.md": "- Style and naming are P2. Report at most five P2 findings.\n",
+        ".harness/TECH_DEBT.md": "# Debt (`P2`)\n\nNon-blocking `P2` items live here.\n\n- an old P2 debt record\n",
+        ".harness/roles/06-senior-reviewer.md": "---\nid: senior-reviewer\n---\nReport at most five `P2` findings.\n",
+        ".agents/skills/glossary/SKILL.md": "---\nname: glossary\ndescription: Terms.\n---\n- **P2:** non-blocking debt.\n",
+        ".agents/skills/project-knowledge/SKILL.md": "---\nname: project-knowledge\ndescription: Facts.\n---\nLos P2 son deuda.\n",
+        ".harness/roles/legacy/09-old.md": "P2 is debt.\n",
+    }
+    for rel, text in stale.items():
+        (old / rel).parent.mkdir(parents=True, exist_ok=True)
+        (old / rel).write_text(text, encoding="utf-8", newline="\n")
+    expected = ["AGENTS.md:3:", "AGENTS.md:4:", "REVIEW.md:1:", ".harness/TECH_DEBT.md:1:", ".harness/TECH_DEBT.md:3:",
+                ".harness/roles/06-senior-reviewer.md:4:", ".agents/skills/glossary/SKILL.md:5:",
+                ".agents/skills/project-knowledge/SKILL.md:5:"]
+    for extra in (("--dry-run",), ("--dry-run", "--update-skills"), (), ("--update-skills",)):
+        res = run("upgrade", "--target", str(old), "--skip-smoke", *extra)
+        listed = re.findall(r"^  (\S+\.md:\d+:) ", res.stdout, flags=re.MULTILINE)
+        if res.returncode != 0 or sorted(listed) != sorted(expected):
+            fail(f"upgrade {extra} must list {expected}: {listed} {res.stdout} {res.stderr}")
+        if "P2 va a `.harness/TECH_DEBT.md`" not in res.stdout:
+            fail(f"the hint must show the part of a long line that mentions P2: {res.stdout}")
+        if any((old / rel).read_bytes() != text.encode("utf-8") for rel, text in stale.items()):
+            fail(f"upgrade {extra} must not edit project-owned files")
+    for topology in TOPOLOGIES:
+        fresh = make(f"nd-fresh-{topology}", topology)
+        res = run("upgrade", "--target", str(fresh), "--skip-smoke", "--update-skills")
+        if res.returncode != 0 or "treat P2 as debt" in res.stdout:
+            fail(f"a fresh {topology} project must get no wording hint: {res.stdout}")
+    legacy = make("nd-orchestrator", "4")
+    role = legacy / ".harness" / "roles" / "01-orchestrator.md"
+    text = role.read_text(encoding="utf-8")
+    previous = text.replace(
+        "Send every finding back to its owner role until it is fixed. On `APPROVE`: record only external items in "
+        "`.harness/TECH_DEBT.md`,", "On `APPROVE`: log `P2` findings to `.harness/TECH_DEBT.md`,")
+    if hashlib.sha256(previous.encode("utf-8")).hexdigest() != PREVIOUS_ORCHESTRATOR_SHA256:
+        fail("the orchestrator template differs from the previous one by more than the findings line")
+    for content, reported in ((previous, False), (previous + "\nPROJECT RULE\n", True)):
+        role.write_text(content, encoding="utf-8", newline="\n")
+        res = run("upgrade", "--target", str(legacy), "--skip-smoke", "--dry-run", "--migrate-to-skills")
+        note = res.stdout.partition("differ from the shipped templates")[2].split("\n")[1:2]
+        if res.returncode != 0 or ("01-orchestrator.md" in "".join(note)) != reported:
+            fail(f"orchestrator customization report, expected {reported}: {res.stdout}")
+    print("PASS: upgrade lists stale P2 wording without editing it; fresh projects and shipped roles stay quiet")
+
+    # 6. rendered texts
+    fresh = tmp_base / "nd-fresh-4"
+    skills = ".agents/skills"
+    for rel, new, gone in (
+        ("AGENTS.md", "Fix every finding, `P2` included", "`P2` goes to"),
+        ("REVIEW.md", "Every finding, P2 included", "at most five"),
+        (".harness/roles/06-senior-reviewer.md", "Lack of time does not count", "at most five"),
+        (".harness/roles/01-orchestrator.md", "Send every finding back", "log `P2` findings"),
+        (".harness/TECH_DEBT.md", DEBT_HEADING, "Non-blocking"),
+        (".harness/INDEX.md", "open items waiting on something external", "deferred findings"),
+        (f"{skills}/senior-review/SKILL.md", "Outside this change:", "five that matter"),
+        (f"{skills}/task-execution/SKILL.md", "fix every finding, `P2` included", "fix `P0`/`P1` findings"),
+        (f"{skills}/glossary/SKILL.md", "no finding left to fix", "non-blocking debt"),
+        (f"{skills}/project-knowledge/SKILL.md", "Open items waiting on something external", "deferred work"),
+    ):
+        text = (fresh / rel).read_text(encoding="utf-8")
+        if new not in text or gone in text:
+            fail(f"{rel} must say {new!r} and no longer {gone!r}")
+    print("PASS: rendered templates carry the fix-every-finding rule")
 
 
 def cmd_smoke_test(args: argparse.Namespace) -> int:
@@ -7999,6 +8458,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_deploy_gate_selftests(tmp_base)
             print("=== Self-test: reviews bound to a commit, stale verdicts and schema upgrade ===")
             run_review_binding_selftests(tmp_base)
+            print("=== Self-test: findings fixed in the change that finds them (no technical debt) ===")
+            run_no_debt_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -8129,7 +8590,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_vv = sub.add_parser("validate-verdict", help="Validate Senior Reviewer JSON verdict")
     p_vv.add_argument("--max-cycles", dest="max_cycles", type=int, default=None)
     p_vv.add_argument("--append-debt", dest="append_debt", action="store_true",
-                      help="On a valid APPROVE, append the P2 findings to .harness/TECH_DEBT.md (idempotent)")
+                      help="On a valid APPROVE, append the items waiting on something external to .harness/TECH_DEBT.md (idempotent)")
     p_vv.add_argument("--commit", default=None,
                       help="Commit SHA sent to review; an APPROVE exits 4 when code changed after it")
     p_vv.add_argument("--target", default="",

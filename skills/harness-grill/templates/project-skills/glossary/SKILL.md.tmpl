@@ -9,8 +9,8 @@ description: >-
 
 - **P0:** critical blocker — security hole, data loss, or broken build. Blocks merge.
 - **P1:** blocker — functional bug, spec violation, or severe bloat. Blocks merge.
-- **P2:** non-blocking debt. Logged in `.harness/TECH_DEBT.md`.
-- **Done:** acceptance criteria met, `verify.sh --full` passed, `senior-reviewer` returned `APPROVE`, merged, and `.harness/PROGRESS.md` updated.
+- **P2:** a smaller defect with a concrete consequence. Fixed in the same change, unless it depends on another person, a provider, a device or a date.
+- **Done:** acceptance criteria met, `verify.sh --full` passed, `senior-reviewer` returned `APPROVE` with no finding left to fix, merged, and `.harness/PROGRESS.md` updated.
 - **HITL gate:** an action listed in `.harness/AUTONOMY.md` that needs explicit human approval first.
 - **Escalation:** handing the decision to the human after {{MAX_REVIEW_CYCLES}} review cycles or a `BLOCKED` verdict.
 - **Scope:** the `scope_paths` of the active task in `.harness/TASKS.json`.
