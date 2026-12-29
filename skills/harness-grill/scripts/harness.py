@@ -85,6 +85,13 @@ DEFAULT_REVIEW_FAILURE = (
     'TODO: describe the worst thing a bug can cause here (for example "someone sees another user\'s data")'
 )
 DEBT_HEADING = "## From reviews"
+# Files the workflow edits after a review: changing them does not make an APPROVE stale.
+REVIEW_BOOKKEEPING = (
+    ".harness/PROGRESS.md", ".harness/PROGRESS_ARCHIVE.md", ".harness/TASKS.json", ".harness/TECH_DEBT.md",
+)
+COMMIT_SHA_RE = re.compile(r"[0-9a-f]{7,40}")
+# SHA-256 (LF line endings) of the review-verdict schema shipped before `commit` and `not_checked`.
+ORIGINAL_VERDICT_SCHEMA_SHA256 = "ee7cd739c6b0e8d308aa338197ea80cb3ea2a804638a9055f08bae23c4174368"
 DEFAULT_PROGRESS_MAX_LINES = 45
 DEFAULT_INDEX_MAX_LINES = 120
 PROGRESS_ARCHIVE_REL = ".harness/PROGRESS_ARCHIVE.md"
@@ -3274,7 +3281,36 @@ def append_review_debt(root: Path, task_id: str, findings: list[dict[str, Any]])
     return len(new)
 
 
+def files_changed_since_review(root: Path, commit: str, prefix: str) -> list[str] | None:
+    """Tracked files that differ from the reviewed commit and were not reviewed there; None when git fails.
+
+    Bookkeeping files are ignored, and so are files whose change came only from the base branch.
+    """
+    def names(*revs: str) -> set[str] | None:
+        out = git_read(root, "-c", "diff.relative=false", "diff", "--name-only", "--no-renames", "-z", *revs, "--")
+        return None if out is None else {name for name in out.split("\0") if name}
+
+    changed = names(commit)
+    if changed is None:
+        return None
+    changed -= {prefix + name for name in REVIEW_BOOKKEEPING}
+    base = next((b for b in ("main", "master")
+                 if git_read(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}^{{commit}}")), None)
+    if changed and base:
+        fork = git_read(root, "merge-base", commit, f"refs/heads/{base}")
+        # A commit the base already contains cannot be told apart from later work on the base.
+        if fork and fork != commit:
+            from_base = names(fork, f"refs/heads/{base}")
+            unlike_base = names(f"refs/heads/{base}")
+            if from_base is not None and unlike_base is not None:
+                changed -= from_base - unlike_base
+    return sorted(changed)
+
+
 def cmd_validate_verdict(args: argparse.Namespace) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if args.file and args.file != "-":
         p = Path(args.file)
         if not p.is_file():
@@ -3320,9 +3356,9 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                 pass
 
     errors: list[str] = []
-    allowed_top = {"task_id", "cycle", "verdict", "checks", "findings", "summary"}
-    missing_top = allowed_top - set(verdict.keys())
-    extra_top = set(verdict.keys()) - allowed_top
+    required_top = {"task_id", "cycle", "verdict", "checks", "findings", "summary"}
+    missing_top = required_top - set(verdict.keys())
+    extra_top = set(verdict.keys()) - required_top - {"commit"}
     if missing_top:
         errors.append(f"Missing required field(s): {sorted(missing_top)}")
     if extra_top:
@@ -3344,6 +3380,13 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
     if not isinstance(summary, str) or not summary.strip():
         errors.append("summary must be a non-empty string")
 
+    verdict_commit = verdict.get("commit")
+    if "commit" in verdict and not (isinstance(verdict_commit, str) and COMMIT_SHA_RE.fullmatch(verdict_commit)):
+        errors.append(f"Invalid commit (expected 7 to 40 lowercase hex characters): {verdict_commit!r}")
+    sent_commit = getattr(args, "commit", None)
+    if sent_commit is not None and not COMMIT_SHA_RE.fullmatch(sent_commit.lower()):
+        errors.append(f"Invalid --commit (expected a commit SHA of 7 to 40 hex characters): {sent_commit!r}")
+
     required_checks = {
         "acceptance_criteria",
         "security_and_boundaries",
@@ -3352,6 +3395,7 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
     }
     checks = verdict.get("checks")
     failed_checks: list[str] = []
+    unchecked: list[str] = []
     if not isinstance(checks, dict):
         errors.append("checks must be an object")
     else:
@@ -3359,10 +3403,12 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
         if missing_checks:
             errors.append(f"Missing required check(s): {sorted(missing_checks)}")
         for k, v in checks.items():
-            if v not in ("pass", "fail", "n/a"):
+            if v not in ("pass", "fail", "n/a", "not_checked"):
                 errors.append(f"Invalid check value for {k!r}: {v!r}")
             elif v == "fail":
                 failed_checks.append(k)
+            elif v == "not_checked":
+                unchecked.append(k)
 
     findings = verdict.get("findings")
     p0_count = p1_count = p2_count = 0
@@ -3402,11 +3448,41 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
                 errors.append(
                     f"Invariant violation: APPROVE is forbidden with failed check(s): {failed_checks}."
                 )
+            if unchecked:
+                errors.append(
+                    f"Invariant violation: APPROVE is forbidden with check(s) not_checked: {unchecked}. "
+                    "An incomplete review cannot approve."
+                )
         elif decision == "CHANGES_REQUESTED":
             if p0_count == 0 and p1_count == 0:
                 errors.append(
                     "Invariant violation: CHANGES_REQUESTED must include at least one P0 or P1 finding."
                 )
+
+    # The commit the reviewer read (`commit`) and the one the main session sent (--commit).
+    reviewed = ""
+    named = [(label, ref.lower()) for label, ref in (("--commit", sent_commit), ("commit", verdict_commit)) if ref]
+    if named and not errors:
+        root = Path(args.target).resolve() if getattr(args, "target", "") else resolve_repo_root()
+        prefix = git_read(root, "rev-parse", "--show-prefix")
+        if prefix is None:
+            sys.stderr.write(
+                f"WARNING: git is not available or {root} is not a git repository; the reviewed commit was not checked.\n"
+            )
+        else:
+            resolved: list[str] = []
+            for label, ref in named:
+                full = git_read(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+                if full:
+                    resolved.append(full)
+                else:
+                    errors.append(f"Unknown {label}: {ref!r} does not name a commit in {root}")
+            if len(set(resolved)) > 1:
+                errors.append(
+                    f"The reviewer read another version: verdict commit {verdict_commit} is not --commit {sent_commit}."
+                )
+            elif resolved:
+                reviewed = resolved[0]
 
     if errors:
         for e in errors:
@@ -3420,6 +3496,30 @@ def cmd_validate_verdict(args: argparse.Namespace) -> int:
     if decision == "CHANGES_REQUESTED" and cycle >= max_cycles:
         print(f"ESCALATE: {task_id} reached max review cycles ({cycle}/{max_cycles}) with unresolved blockers (P0={p0_count}, P1={p1_count}). Human intervention required.")
         return 3
+
+    if decision == "APPROVE" and not named:
+        sys.stderr.write(
+            "WARNING: the verdict names no commit (no `commit` field, no --commit); later changes cannot be detected.\n"
+        )
+    elif decision == "APPROVE" and reviewed:
+        changed = files_changed_since_review(root, reviewed, prefix)
+        if changed is None:
+            sys.stderr.write(f"INVALID VERDICT: git could not compare the working tree with {reviewed[:7]}\n")
+            return 1
+        if changed:
+            more = f" (and {len(changed) - 3} more)" if len(changed) > 3 else ""
+            print(f"STALE VERDICT: {task_id} approved {reviewed[:7]}, but {len(changed)} file(s) changed since: "
+                  f"{', '.join(changed[:3])}{more}")
+            print(f"Re-review what changed: git diff {reviewed[:7]}")
+            return 4
+        listed = git_read(root, "ls-files", "--others", "--exclude-standard", "-z") or ""
+        untracked = sorted({name for name in listed.split("\0") if name} - set(REVIEW_BOOKKEEPING))
+        if untracked:
+            more = f" (and {len(untracked) - 3} more)" if len(untracked) > 3 else ""
+            sys.stderr.write(
+                f"WARNING: {len(untracked)} untracked file(s) are not part of the reviewed commit: "
+                f"{', '.join(untracked[:3])}{more}. If they belong to this change, commit and re-review them.\n"
+            )
 
     if p2_count > 5:
         sys.stderr.write(
@@ -5287,6 +5387,33 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
     return 0, changes
 
 
+def upgrade_verdict_schema(target_dir: Path, templates_dir: Path, dry_run: bool) -> int:
+    """Refresh the verdict schema only when the project's copy is the original shipped one."""
+    rel = ".harness/contracts/review-verdict.schema.json"
+    dst = target_dir / rel
+    if not dst.is_file():
+        return 0
+    current = dst.read_bytes().replace(b"\r\n", b"\n")
+    shipped = (templates_dir / "harness" / "contracts" / "review-verdict.schema.json").read_bytes().replace(b"\r\n", b"\n")
+    if current == shipped:
+        print(f"  [unchanged] {rel}")
+        return 0
+    if hashlib.sha256(current).hexdigest() == ORIGINAL_VERDICT_SCHEMA_SHA256:
+        if not dry_run:
+            dst.write_bytes(shipped)
+        print(f"  [{'would update' if dry_run else 'updated'}] {rel}")
+        return 1
+    print(f"  [kept] {rel} has local changes")
+    try:
+        has_commit = "commit" in json.loads(current.decode("utf-8-sig"))["properties"]
+    except (ValueError, KeyError, TypeError):
+        has_commit = False
+    if not has_commit:
+        print('  Hint: add to that schema the optional "commit" string (^[0-9a-f]{7,40}$) '
+              'and the check value "not_checked".')
+    return 0
+
+
 def cmd_upgrade(args: argparse.Namespace) -> int:
     target_dir = Path(args.target).resolve()
     if not target_dir.is_dir():
@@ -5324,6 +5451,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
                 make_executable(dst)
             print(f"  [updated] scripts/harness/{name}")
         updated += 1
+
+    updated += upgrade_verdict_schema(target_dir, templates_dir, args.dry_run)
 
     if getattr(args, "migrate_to_skills", False):
         rc, changed = migrate_to_skills(target_dir, templates_dir, args.dry_run)
@@ -6181,8 +6310,8 @@ def run_verification_selftests(tmp_base: Path) -> None:
     debt_now = debt_p.read_text(encoding="utf-8")
     if r.returncode != 0 or "## From reviews" not in debt_now or "- [T-001] src/f2.py:2 — naming 2 (fix: rename 2)" not in debt_now:
         fail(f"--append-debt did not append P2 findings: {r.returncode} {r.stderr!r} {debt_now!r}")
-    if "WARNING" in r.stderr:
-        fail("no warning expected for three P2 findings")
+    if "caps P2 findings" in r.stderr:
+        fail("no P2 cap warning expected for three P2 findings")
     r = vv("--append-debt", text=verdict("APPROVE", [p2(i) for i in range(1, 5)]))
     after = debt_p.read_text(encoding="utf-8")
     if after.count("- [T-001]") != 4 or after.count("## From reviews") != 1 or after.count("naming 2") != 1:
@@ -7323,6 +7452,235 @@ def run_deploy_gate_selftests(tmp_base: Path) -> None:
     print("PASS: a second bootstrap keeps roles and the verdict schema, and names skills missing from AGENTS.md")
 
 
+def run_review_binding_selftests(tmp_base: Path) -> None:
+    """A verdict is bound to a commit: schema, --commit, stale approvals, upgrade and the skill text."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def make(name: str, git: bool = True) -> Path:
+        proj = tmp_base / name
+        if cmd_bootstrap(argparse.Namespace(
+            target=str(proj), project=name, topology="solo", skills="none", autonomy="balanced", max_cycles=3,
+            ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+        )) != 0:
+            fail(f"bootstrap failed for review fixture {name}")
+        if not git:
+            shutil.rmtree(proj / ".git", onerror=lambda func, path, _: (os.chmod(path, stat.S_IWRITE), func(path)))
+        return proj
+
+    def run_git(proj: Path, *git_args: str) -> str:
+        res = subprocess.run(["git", "-C", str(proj), *git_args], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", check=False)
+        if res.returncode != 0:
+            fail(f"git {git_args} failed: {res.stdout} {res.stderr}")
+        return res.stdout.strip()
+
+    def write(proj: Path, rel: str, text: str) -> None:
+        path = proj / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def commit(proj: Path, message: str) -> str:
+        run_git(proj, "add", "-A")
+        run_git(proj, "commit", "--no-verify", "-m", message)
+        return run_git(proj, "rev-parse", "HEAD")
+
+    def repo(name: str) -> Path:
+        proj = make(name)
+        run_git(proj, "symbolic-ref", "HEAD", "refs/heads/main")
+        for key, value in (("user.name", "Test Runner"), ("user.email", "test@example.com"),
+                           ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+            run_git(proj, "config", key, value)
+        write(proj, "src/app.py", "VALUE = 1\n")
+        write(proj, "src/other.py", "OTHER = 1\n")
+        commit(proj, "chore: base")
+        run_git(proj, "checkout", "-b", "feat/T-001")
+        return proj
+
+    def verdict(decision: str = "APPROVE", check: str = "pass", findings: list[dict[str, Any]] | None = None,
+                **extra: Any) -> str:
+        return json.dumps({
+            "task_id": "T-001", "cycle": 1, "verdict": decision, "summary": "ok",
+            "findings": findings if findings is not None else [
+                {"severity": "P2", "file": "src/app.py", "issue": "naming", "recommendation": "rename"}],
+            "checks": {"acceptance_criteria": check, "security_and_boundaries": "pass",
+                       "error_handling_and_edge_cases": "pass", "ponytail_simplicity": "pass"},
+            **extra,
+        })
+
+    def vv(proj: Path, text: str, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(proj / "scripts" / "harness" / "harness.py"), "validate-verdict",
+             "--target", str(proj), *extra, "-"],
+            input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    def expect(proj: Path, want: int, text: str, *extra: str) -> subprocess.CompletedProcess[str]:
+        res = vv(proj, text, *extra)
+        if res.returncode != want:
+            fail(f"validate-verdict {extra} {text}: expected exit {want}, got {res.returncode} "
+                 f"{res.stdout!r} {res.stderr!r}")
+        return res
+
+    proj = repo("rb")
+    head = run_git(proj, "rev-parse", "HEAD")
+    blocker = {"severity": "P1", "file": "src/app.py", "issue": "bug", "recommendation": "fix"}
+
+    # 1. schema and validator agree
+    schema = json.loads((proj / ".harness" / "contracts" / "review-verdict.schema.json").read_text(encoding="utf-8"))
+    rule = schema["properties"]["commit"]
+    checks = schema["properties"]["checks"]
+    enums = [v["enum"] for v in checks["properties"].values()] + [checks["additionalProperties"]["enum"]]
+    if "commit" in schema["required"] or any("not_checked" not in e for e in enums):
+        fail("the schema needs an optional commit and not_checked on every check")
+    for value, ok in ((head, True), (head[:7], True), (head[:6], False), ("HEAD", False), ("A" * 8, False)):
+        if bool(re.search(rule["pattern"], value)) != ok:
+            fail(f"schema commit pattern disagrees on {value!r}")
+    expect(proj, 0, verdict(commit=head))
+    for value in ("HEAD", head[:6], "A" * 8, 1234567, None):
+        expect(proj, 1, verdict(commit=value))
+    if "not_checked" not in expect(proj, 1, verdict(check="not_checked", commit=head)).stderr:
+        fail("APPROVE with not_checked must name the invariant")
+    expect(proj, 0, verdict("CHANGES_REQUESTED", "not_checked", [blocker], commit=head))
+    expect(proj, 3, verdict("BLOCKED", "not_checked", [], commit=head))
+    print("PASS: verdict schema and validator accept commit and not_checked; an incomplete review cannot approve")
+
+    # 2. APPROVE for the current commit
+    for text, extra in ((verdict(commit=head), ()), (verdict(), ("--commit", head)),
+                        (verdict(commit=head), ("--commit", head[:8])),
+                        (verdict(commit=head[:7]), ("--commit", head))):
+        if expect(proj, 0, text, *extra).stderr:
+            fail(f"a current approval must not warn: {extra}")
+    print("PASS: an APPROVE for the current commit passes via commit, --commit and short SHAs")
+
+    # 3. stale: uncommitted and committed changes
+    debt = proj / ".harness" / "TECH_DEBT.md"
+    debt_before = debt.read_bytes()
+
+    def expect_stale(target: Path, sha: str, *names: str) -> str:
+        res = expect(target, 4, verdict(), "--commit", sha, "--append-debt")
+        if f"STALE VERDICT: T-001 approved {sha[:7]}" not in res.stdout or f"git diff {sha[:7]}" not in res.stdout:
+            fail(f"stale report is incomplete: {res.stdout!r}")
+        if any(n not in res.stdout for n in names) or "VALID VERDICT" in res.stdout:
+            fail(f"stale report must name {names}: {res.stdout!r}")
+        return res.stdout
+
+    write(proj, "src/app.py", "VALUE = 2\n")
+    expect_stale(proj, head, "src/app.py")
+    commit(proj, "fix: later change")
+    expect_stale(proj, head, "src/app.py")
+    expect(proj, 4, verdict(commit=head))
+    expect(proj, 3, verdict("BLOCKED", "n/a", [], commit=head))
+    if debt.read_bytes() != debt_before:
+        fail("a stale verdict must append no debt")
+    print("PASS: later commits and uncommitted changes make an APPROVE stale (exit 4) and log no debt")
+
+    # 4. not stale: bookkeeping files, then a merge of main that touched other files
+    head = run_git(proj, "rev-parse", "HEAD")
+    for rel in REVIEW_BOOKKEEPING:
+        write(proj, rel, (proj / rel).read_text(encoding="utf-8") + "\n" if (proj / rel).is_file() else "x\n")
+    if expect(proj, 0, verdict(), "--commit", head).stderr:
+        fail("bookkeeping files must not warn, not even an untracked archive")
+    commit(proj, "chore: bookkeeping")
+    write(proj, "src/año new.py", "NEW = 1\n")
+    if "1 untracked file(s) are not part of the reviewed commit: src/año new.py" not in expect(
+            proj, 0, verdict(), "--commit", head).stderr:
+        fail("an untracked file must be named in a warning")
+    (proj / "src" / "año new.py").unlink()
+    expect(proj, 0, verdict(), "--commit", head)
+    run_git(proj, "checkout", "main")
+    write(proj, "src/other.py", "OTHER = 2\n")
+    commit(proj, "feat: main moves")
+    run_git(proj, "checkout", "feat/T-001")
+    run_git(proj, "merge", "--no-edit", "main")
+    expect(proj, 0, verdict(), "--commit", head)
+    print("PASS: bookkeeping edits and a merge of main that touched other files keep the approval")
+
+    # 5. stale after a merge of main when a reviewed file changed too
+    write(proj, "src/app.py", "VALUE = 3\n")
+    commit(proj, "fix: after merge")
+    if "src/other.py" in expect_stale(proj, head, "src/app.py"):
+        fail("files that only came from main must not be listed")
+    # work committed on main itself is not "from the base branch"
+    run_git(proj, "checkout", "main")
+    on_main = run_git(proj, "rev-parse", "HEAD")
+    write(proj, "src/other.py", "OTHER = 3\n")
+    commit(proj, "feat: unreviewed work on main")
+    expect_stale(proj, on_main, "src/other.py")
+    print("PASS: a changed reviewed file stays stale after a merge of main, and on main itself")
+
+    # 6. mismatch, unknown commit, no commit, no repository
+    head = run_git(proj, "rev-parse", "HEAD")
+    if "another version" not in expect(proj, 1, verdict(commit=on_main), "--commit", head).stderr:
+        fail("a mismatch must say the reviewer read another version")
+    expect(proj, 1, verdict(commit="0" * 40))
+    expect(proj, 1, verdict(), "--commit", "0" * 40)
+    expect(proj, 1, verdict(), "--commit", "HEAD")
+    if "cannot be detected" not in expect(proj, 0, verdict()).stderr:
+        fail("an APPROVE without a commit must warn")
+    plain = make("rb-plain", git=False)
+    if "not checked" not in expect(plain, 0, verdict(commit=head), "--commit", head).stderr:
+        fail("outside a git repository the check must warn")
+    print("PASS: mismatched or unknown commits fail; no commit or no repository only warns")
+
+    # 7. a path with a space and an accent, and the short file list
+    named = repo("rb-names")
+    odd = "src/café menú.py"
+    write(named, odd, "A = 1\n")
+    head = commit(named, "feat: odd name")
+    write(named, odd, "A = 2\n")
+    expect_stale(named, head, odd)
+    for index in range(4):
+        write(named, f"src/z{index}.py", "Z = 1\n")
+    commit(named, "feat: more files")
+    if "5 file(s)" not in expect_stale(named, head, "(and 2 more)"):
+        fail("the stale report must count every file")
+    print("PASS: paths with spaces and accents are reported; long lists are shortened")
+
+    # 8. upgrade: original schema refreshed, custom schema kept
+    old = make("rb-upgrade")
+    schema_p = old / ".harness" / "contracts" / "review-verdict.schema.json"
+    current = schema_p.read_bytes().replace(b"\r\n", b"\n")
+    original = current.replace(b', "not_checked"', b"")
+    start, end = original.index(b'    "commit": {'), original.index(b'    "checks": {')
+    original = original[:start] + original[end:]
+    if hashlib.sha256(original).hexdigest() != ORIGINAL_VERDICT_SCHEMA_SHA256:
+        fail("the schema template differs from the original by more than commit and not_checked")
+
+    def upgrade(*extra: str) -> str:
+        res = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "upgrade", "--target", str(old), "--skip-smoke", *extra],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            fail(f"upgrade {extra} failed: {res.stdout} {res.stderr}")
+        return res.stdout
+
+    crlf = original.replace(b"\n", b"\r\n")
+    schema_p.write_bytes(crlf)
+    if "[would update] .harness/contracts" not in upgrade("--dry-run") or schema_p.read_bytes() != crlf:
+        fail("upgrade --dry-run must announce the schema and write nothing")
+    upgrade()
+    if schema_p.read_bytes() != current:
+        fail("upgrade must refresh the original schema")
+    custom = original + b"\n"
+    schema_p.write_bytes(custom)
+    for extra in (("--dry-run",), ()):
+        out = upgrade(*extra)
+        if schema_p.read_bytes() != custom or '"not_checked"' not in out or '"commit"' not in out:
+            fail(f"upgrade must keep a customized schema and hint at the additions: {out}")
+    print("PASS: upgrade refreshes the original verdict schema and keeps a customized one with a hint")
+
+    # 9. the rendered skill
+    senior = (old / ".agents" / "skills" / "senior-review" / "SKILL.md")
+    upgrade("--update-skills")
+    text = senior.read_text(encoding="utf-8")
+    for token in ("Commit:", "Deadline:", "Out of scope:", "15 minutes", "--commit <sha>", "not_checked"):
+        if token not in text:
+            fail(f"senior-review skill is missing {token!r}")
+    print("PASS: the senior-review skill carries the request template, the time limit and --commit")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -7639,6 +7997,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_visual_deploy_selftests(tmp_base)
             print("=== Self-test: deploy approval and bootstrap over an existing project ===")
             run_deploy_gate_selftests(tmp_base)
+            print("=== Self-test: reviews bound to a commit, stale verdicts and schema upgrade ===")
+            run_review_binding_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -7770,7 +8130,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_vv.add_argument("--max-cycles", dest="max_cycles", type=int, default=None)
     p_vv.add_argument("--append-debt", dest="append_debt", action="store_true",
                       help="On a valid APPROVE, append the P2 findings to .harness/TECH_DEBT.md (idempotent)")
-    p_vv.add_argument("--target", default="", help="Project root for --append-debt and the max_review_cycles lookup")
+    p_vv.add_argument("--commit", default=None,
+                      help="Commit SHA sent to review; an APPROVE exits 4 when code changed after it")
+    p_vv.add_argument("--target", default="",
+                      help="Project root for the commit check, --append-debt and the max_review_cycles lookup")
     p_vv.add_argument("file", nargs="?", default="-")
     p_vv.set_defaults(func=cmd_validate_verdict)
 
