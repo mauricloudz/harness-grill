@@ -4,6 +4,15 @@ All notable changes to **Harness Grill** are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
+### Fixed
+- **`HARNESS_PYTHON` with arguments:** values such as `py -3` work in the `.sh`, `.cmd` and `.ps1` launchers; before, the whole value was run as one command name and the guard blocked every tool call. A path with spaces, quoted or not, also works (a path with spaces plus arguments is not supported).
+- **Unusable `HARNESS_PYTHON`:** the `.sh` launchers name the bad value, never pick another interpreter, and `check-stop.sh` warns and exits 0 instead of failing. A blank or quoted value no longer aborts `harness.cmd`, and an unexpected error in `harness.ps1` or `guard-pretool.sh` now blocks.
+- **Interpreter discovery:** the `.sh` launchers also try `py -3`, and on Windows shells try `python3` last, where it can be the Microsoft Store stub.
+- **Batch shims on Windows:** a `.bat` interpreter shim (as `pyenv-win` installs) no longer ends `harness.cmd` during discovery, before the guard runs.
+- **`smoke-test` on stricter projects:** a project that denies what the defaults only ask about (pushing to `main`, `npm install`, `git restore` and similar) now passes; a policy that allows it still fails.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
