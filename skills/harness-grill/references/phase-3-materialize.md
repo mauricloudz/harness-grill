@@ -90,7 +90,7 @@ Then populate the project-specific content agreed in Phases 1–3:
 - For each third-party skill approved in Phase 2 (including `ponytail`), follow [references/skill-vetting.md](./skill-vetting.md) and pin it: `bash scripts/harness/skill-lock.sh add --name <name> --source <owner>/<repo> --ref <commit-or-tag>`.
 - Run `bash scripts/harness/sync-adapters.sh` (or `scripts\harness\harness.cmd sync` on Windows) inside `<TARGET_REPO_DIR>` so every thin adapter is regenerated cleanly from `.harness/`:
   - `AGENTS.md` (SSOT root instructions)
-  - `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md` & `.claude/skills/` (Claude Code; skills mirrored from `.agents/skills/`)
+  - `CLAUDE.md`, `.claude/settings.json`, `.claude/agents/*.md` & `.claude/skills/` (Claude Code; relative links to `.agents/skills/`, or copies on Windows and with `skills_mirror: copy`)
   - `.agents/hooks.json` & `.agents/skills/` (Google Antigravity + Agent Skills open standard)
   - `.codex/config.toml`, `.codex/hooks.json` & `.codex/agents/*.toml` (OpenAI Codex)
   - Optional: `.cursor/rules/*.mdc` (Cursor) and `GEMINI.md` + `.gemini/` (Gemini CLI)
