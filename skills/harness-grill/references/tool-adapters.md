@@ -23,7 +23,8 @@ Harness Grill maintains one Source of Truth in `AGENTS.md` and `.harness/`, and 
 ## 2. Claude Code
 
 - **Root instructions:** `CLAUDE.md` containing `@AGENTS.md` and pointer to `.harness/`.
-- **Skills:** `.claude/skills/<skill-name>/SKILL.md`. Claude Code does **not** read `.agents/skills/`, so `sync-adapters.sh` mirrors every `.agents/skills/<skill-name>/` (the SSOT) into `.claude/skills/` with a generated-by marker. Entries without the marker (user-authored, or symlinks from `npx skills add`) are never overwritten. Edit skills only in `.agents/skills/`.
+- **Skills:** `.claude/skills/<skill-name>/SKILL.md`. Claude Code does **not** read `.agents/skills/`, so `sync-adapters.sh` makes each `.claude/skills/<skill-name>` a relative link to `.agents/skills/<skill-name>` (the SSOT), which Claude Code follows and loads once. Where the target OS is Windows, or the link cannot be created, it writes a copy with a generated-by marker instead. Other entries (user-authored folders, links that point elsewhere) are never touched. Edit skills only in `.agents/skills/`; a new or removed skill needs `sync`.
+  - **Teams with Windows:** a checkout without symlink support turns each committed link into a small text file (`doctor` reports it as `adapter_drift`, `sync` replaces it with a copy). Set `"skills_mirror": "copy"` in `.harness/autonomy.json` so that every machine generates the same files. The default is `auto`.
 - **Hooks & Permissions:** `.claude/settings.json` (generated; never hand-edit)
   - Top-level `"hooks"` object with `"PreToolUse"` (`matcher: "Bash|PowerShell|Edit|Write|Read"`) and `"Stop"`.
   - Hook entries always use the bash form on every OS, with `"shell": "bash"`: `"$CLAUDE_PROJECT_DIR/scripts/harness/guard-pretool.sh" --host claude` and `.../check-stop.sh`. Claude Code runs hooks through bash (Git Bash on Windows), so `%VAR%\...\harness.cmd` commands are wrong there.

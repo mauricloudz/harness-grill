@@ -80,7 +80,7 @@
             "name": "How does Harness Grill keep agents from breaking files or leaking secrets?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Phase 3 negotiates an explicit AUTONOMY.md contract and enforces it through multi-protocol PreToolUse and Stop shell hooks that block destructive commands, protect .env and private key files, prevent edits to committed SQL migrations, and pause at Human-in-the-Loop gates. The guard fails closed if Python is missing, and in Claude Code the autonomy profile also generates the permission allow list."
+              "text": "Phase 3 negotiates an explicit AUTONOMY.md contract and enforces it through multi-protocol PreToolUse and Stop shell hooks that block destructive commands, protect .env and private key files, prevent edits to committed SQL migrations, and pause at Human-in-the-Loop gates. It also checks what gets published, keeps the folders in never_stage_paths out of git, and asks before deploy commands. The guard fails closed if Python is missing, and in Claude Code the autonomy profile also generates the permission allow list."
             }
           },
           {
@@ -88,7 +88,7 @@
             "name": "What makes the Senior Reviewer invariant mandatory?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Every harness includes a Senior Reviewer as its only subagent, running in a fresh context with read-only permissions on the highest reasoning model tier, outputting a schema-validated P0/P1/P2 JSON verdict before merge."
+              "text": "Every harness includes a Senior Reviewer as its only subagent role, running in a fresh context with read-only permissions on the highest reasoning model tier, outputting a schema-validated P0/P1/P2 JSON verdict bound to one commit. Every finding is fixed before merge, except a P2 that depends on something outside the work."
             }
           }
         ]
@@ -230,8 +230,8 @@
               </tr>
               <tr>
                 <th scope="row">Claude Code</th>
-                <td><code>CLAUDE.md</code>, <code>.claude/settings.json</code>, <code>.claude/agents/*.md</code></td>
-                <td><code>@AGENTS.md</code> pointer, secret denylist, permissions that follow the autonomy profile, read-only <code>opus</code> reviewer</td>
+                <td><code>CLAUDE.md</code>, <code>.claude/settings.json</code>, <code>.claude/agents/*.md</code>, <code>.claude/skills/</code></td>
+                <td><code>@AGENTS.md</code> pointer, secret denylist, permissions that follow the autonomy profile, read-only <code>opus</code> reviewer, skills linked from <code>.agents/skills/</code> (copied on Windows)</td>
               </tr>
               <tr>
                 <th scope="row">OpenAI Codex</th>
@@ -263,7 +263,7 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
       <div class="container">
         <h2>One Agent, Many Skills, One Independent Reviewer</h2>
         <p class="section-intro">
-          Expertise lives in skills, not in extra agents. The main session does the work and loads the skills that match the task; the read-only <strong>Senior Reviewer</strong> is the only subagent, kept for isolation rather than expertise.
+          Expertise lives in skills, not in extra agents. The main session does the work and loads the skills that match the task; the read-only <strong>Senior Reviewer</strong> is the only subagent role, kept for isolation rather than expertise. A temporary read-only search helper is allowed for broad searches.
         </p>
 
         <div class="topo-grid">
@@ -281,17 +281,18 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
             <p class="meta">Lifecycle, knowledge &amp; domain</p>
             <ul>
               <li><code>task-execution</code>, <code>skillify</code>, <code>session-handoff</code>, <code>verify</code></li>
-              <li><code>project-knowledge</code>, <code>glossary</code>, <code>design-system</code></li>
+              <li><code>project-knowledge</code>, <code>glossary</code>, <code>design-system</code>, <code>deploy-verify</code></li>
               <li><code>frontend-ui</code>, <code>backend-db</code>, <code>ai-integrations</code>, <code>e2e-verify</code></li>
             </ul>
           </article>
           <article class="card">
             <h3>Senior Reviewer</h3>
-            <p class="meta">The only subagent</p>
+            <p class="meta">The only subagent role</p>
             <ul>
               <li>Fresh context</li>
               <li>Read-only permissions</li>
-              <li>Schema-validated <code>P0/P1/P2</code> verdict</li>
+              <li>Schema-validated <code>P0/P1/P2</code> verdict, bound to a commit</li>
+              <li>Findings fixed before merge</li>
             </ul>
           </article>
         </div>
@@ -318,7 +319,8 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
             <p>
               <code>scripts/harness/guard-pretool.sh</code> and <code>scripts/harness/check-stop.sh</code> speak all three
               protocols natively and read the exact same <code>.harness/autonomy.json</code> ruleset. Run
-              <code>scripts/harness/smoke-test.sh</code> anytime to verify every protocol deterministically.
+              <code>scripts/harness/smoke-test.sh</code> anytime to verify every protocol deterministically. The guard also checks commit messages and pull request text,
+              keeps the folders in <code>never_stage_paths</code> out of git, and asks before deploy commands.
             </p>
           </details>
           <details name="faq">
@@ -327,8 +329,10 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
               In Claude Code the Stop hook runs <code>verify.sh --fast</code> when files changed and blocks while it fails
               (three tries, <code>--stop-verify off|cloud|always</code>). <code>--protect</code> paths and <code>REVIEW.md</code>
               need human approval to edit, and the reviewer reads <code>REVIEW.md</code> from <code>main</code>. Optional
-              <code>--ci github</code> and <code>--codeowner</code> add a pull request workflow and code owners. Tasks can be grouped into packages (one branch and PR each); <code>next-task.sh</code> picks the next one and, with <code>task_loop</code>, the agent starts it without asking. These features
-              are on <code>main</code> but not yet in a tagged release.
+              <code>--ci github</code> and <code>--codeowner</code> add a pull request workflow and code owners. Tasks can be grouped into packages (one branch and PR each); <code>next-task.sh</code> picks the next one and, with <code>task_loop</code>, the agent starts it without asking. <code>brief.sh</code> starts each
+              session on one screen. Reviews are bound to a commit, and every finding is fixed before merge (except a
+              <code>P2</code> that depends on something outside the work). The <code>verify</code> skill asks for UI captures on
+              desktop and a touch phone, and the optional <code>deploy-verify</code> skill checks a deploy on the live site.
             </p>
           </details>
           <details name="faq">
@@ -342,9 +346,11 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
           <details name="faq">
             <summary>How do I keep the harness from bloating over time?</summary>
             <p>
-              <code>doctor</code> checks an instruction budget, flags a model change since the last review, and verifies that
+              <code>doctor</code> checks an instruction budget, flags a model change since the last review (detected from the Stop
+              hook in Claude Code and Codex), and verifies that
               third-party skills pinned with <code>skill-lock</code> still match what was vetted. <code>eval</code> A/B tests a task
-              with and without a skill so you can remove the ones that no longer help.
+              with and without a skill, with <code>--runs N</code> for several runs per side, so you can remove the ones that no
+              longer help. Lessons under <code>## Project lessons</code> survive <code>upgrade --update-skills</code>.
             </p>
           </details>
           <details name="faq">
@@ -352,7 +358,8 @@ bash skills/harness-grill/scripts/bootstrap-harness.sh \
             <p>
               Yes. Edit <code>.agents/skills/</code> or <code>.harness/autonomy.json</code>, then run
               <code>bash scripts/harness/sync-adapters.sh</code> to regenerate all Antigravity, Claude Code, and Codex adapters
-              idempotently.
+              idempotently. Where <code>.claude/skills/</code> holds links, Claude Code sees a skill edit at once; a new skill
+              still needs <code>sync</code>.
             </p>
           </details>
         </div>

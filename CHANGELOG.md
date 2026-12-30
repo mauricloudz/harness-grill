@@ -4,7 +4,14 @@ All notable changes to **Harness Grill** are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
+- **`eval --runs N`** (1 to 10): interleaved arms, median and range per signal, a per-run table, and optional `verdict-<arm>-<run>.json` and `session-<arm>-<run>.json` files (minutes, turns, cost).
+- **Current model detection:** the Stop hook notes the model the CLI reports; `doctor` `harness_review` and `mark-reviewed` use it. `reviewed_with_model` may list several ids separated by commas.
+- **`## Project lessons`:** the section of a harness skill that `upgrade --update-skills` keeps; the `skillify` skill writes there.
+- **Lesson check** in `references/harness-diet.md`: a scenario to see that a correction lasts. After running it in real sessions, `skillify` asks for approval of the exact text (repeating a correction is not a yes).
+- **Context economy:** `solo` projects may use a temporary read-only search helper, and change approach after two failed attempts.
 - **No technical debt:** every finding (`P0`, `P1`, `P2`) is fixed in the change that finds it. A finding may carry `external` (`kind` `person|provider|device|date`, `owner`, `close_when`), only for a `P2` that depends on something outside the work.
 - `brief` counts open items in `.harness/TECH_DEBT.md`, split into those to fix and those waiting on something external (`debt` in `--json`).
 - `upgrade` lists the project's own lines that still treat `P2` as debt; it does not edit them.
@@ -27,6 +34,9 @@ All notable changes to **Harness Grill** are documented in this file.
 - The guard asks before the `skills` installer (`npx skills add` and equivalents) on every project, including existing ones after `upgrade`; `sync` adds matching Claude ask rules.
 
 ### Changed
+- **`.claude/skills/` are relative links** to `.agents/skills/` (copies on Windows or with `skills_mirror: copy`). Existing copies become links on the next `sync`.
+- **`results.json` has a new shape:** `{"runs": N, "with": {"runs": [...]}, "without": {"runs": [...]}}`. A run that changed no file now gives no conclusion.
+- `upgrade --update-skills` keeps a skill edited in the project and puts the new version in `.harness/scratch/skill-updates/`; a skill with no record is refreshed and, when it differs, the old file is saved there.
 - **Behaviour change:** after `upgrade`, an `APPROVE` with `P2` findings that lack `external` is rejected. `CHANGES_REQUESTED` with only `P2` findings is valid, `--append-debt` records only external items, and the warning above five `P2` findings is gone.
 - The reviewer role, `REVIEW.md`, the project skills, `AGENTS.md` and `TECH_DEBT.md` templates state the rule. The role and `REVIEW.md` of an existing project are its own and are not rewritten.
 - `upgrade` also refreshes a verdict schema that lacks only `external`.
@@ -42,6 +52,9 @@ All notable changes to **Harness Grill** are documented in this file.
 - Several commits in one command line are each checked.
 
 ### Fixed
+- A lesson saved in `project-knowledge` was often not read by the next session. New projects get this line in the operating model of `AGENTS.md`; add it by hand to an existing one: "Before any edit, even a small one, read `.agents/skills/project-knowledge/SKILL.md` and the skills that match the files you touch".
+- `AGENTS.md` suggested absolute paths, which do not match the permission rules generated for the harness scripts.
+- `upgrade --update-skills` erased, without a word, lessons saved in the skills that come with the harness.
 - The reviewer could not ask for changes when it only had `P2` findings.
 - An `APPROVE` could be used to merge code changed after the review: `validate-verdict` now exits 4 (`STALE VERDICT`) when files changed since the reviewed commit. Untracked files only print a warning.
 - Running `bootstrap` again without `--force` no longer overwrites `.harness/roles/*.md` or the review verdict schema, and it names the selected skills that a kept `AGENTS.md` does not list.

@@ -18,7 +18,7 @@ Start with `bash scripts/harness/brief.sh`. Find files in `.harness/INDEX.md`, r
 - **Scratch files:** throwaway QA scripts, screenshots and media go in `.harness/scratch/` (git-ignored), not the repo tree.
 - **Commits and PRs:** Conventional Commits in the author's voice, never with AI co-authorship trailers.
 - **Autonomy:** obey `.harness/AUTONOMY.md`; never bypass `scripts/harness/guard-pretool.sh` or touch secret files (`.env*`, `*.pem`, `*.key`).
-- **Command form:** one command per call, no `cd … &&` (use `-C`, `--prefix` or absolute paths); push with full `git push origin <branch>`; change files with edit tools, not `sed` or scripts, because permission rules match command text.
+- **Command form:** one command per call, no `cd … &&` (use `-C` or `--prefix`), relative paths for harness scripts; push with full `git push origin <branch>`; change files with edit tools, not `sed` or scripts, because permission rules match command text.
 {{ENVIRONMENT_LINE}}
 - **Handoff:** update `.harness/PROGRESS.md` before ending a session (`session-handoff` skill).
 

@@ -33,6 +33,12 @@ Follow this lifecycle for every task package in `.harness/TASKS.json` (tasks sha
 - The PR title comes from the package's first task. Once the PR exists, write its URL or number in `pr` on every task of the package.
 - Statuses move as work progresses: `pending`, `in_progress`, `review` (PR open, not merged), `done`.
 
+## Context economy
+
+- A temporary built-in read-only search helper is fine for broad searches: it answers in 15 lines or fewer with exact paths and lines and never edits. Read the decisive files yourself; it is not a role, and implementation stays with whoever Step 3 names.
+- After two failed attempts at the same fix, stop patching: write down what is known, re-read the evidence, then change approach, use a stronger model tier or ask.
+- Do not spend a stronger model tier on routine search.
+
 ## When the design changes mid-task
 
 1. List the flow as you now understand it, step by step, and wait for the owner's corrections.

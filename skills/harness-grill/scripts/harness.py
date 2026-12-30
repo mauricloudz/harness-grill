@@ -97,6 +97,10 @@ SHIPPED_VERDICT_SCHEMA_SHA256 = (
 )
 # The orchestrator role shipped before findings stopped being logged as debt; not a project customization.
 PREVIOUS_ORCHESTRATOR_SHA256 = "9f221139ea8b0e5425a6871542b4dcada74145c8a2ec7174d10a8ed97e1f064b"
+LESSONS_HEADING = "## Project lessons"
+SKILL_UPDATES_REL = ".harness/scratch/skill-updates"
+MODEL_SEEN_REL = ".harness/.cache/model-seen.json"
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")
 # What a P2 may wait on; anything else is fixed in the change that finds it.
 EXTERNAL_KINDS = ("person", "provider", "device", "date")
 DEFAULT_PROGRESS_MAX_LINES = 45
@@ -130,6 +134,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "task_branch_prefixes": list(DEFAULT_TASK_BRANCH_PREFIXES),
     "task_loop": "off",
     "docs_only_warning": "warn",
+    "skills_mirror": "auto",
     "progress_max_lines": DEFAULT_PROGRESS_MAX_LINES,
     "index_max_lines": DEFAULT_INDEX_MAX_LINES,
     "adapters": list(DEFAULT_ADAPTERS),
@@ -911,44 +916,159 @@ def render_adapter_files(
                 "\n".join(fm_gem) + "\n\n" + GEMINI_MARKER + "\n\n" + body + scope_note + "\n"
             )
 
-    # Claude Code only discovers project skills under .claude/skills/, while Antigravity, Codex
-    # and Gemini CLI read the open-standard .agents/skills/. Mirror the SSOT skills for Claude.
-    if "claude" in active_adapters:
-        for name, text in iter_mirrorable_skills(root):
-            files[f".claude/skills/{name}/SKILL.md"] = mark_skill_mirror(text)
-
     return files, generated_agents, project_name
 
 
-def iter_mirrorable_skills(root: Path) -> list[tuple[str, str]]:
-    """Skills in .agents/skills/ that sync may mirror into .claude/skills/.
+# ---- .claude/skills/ mirrors
+# Claude Code only discovers project skills under .claude/skills/, while Antigravity, Codex and Gemini CLI
+# read the open-standard .agents/skills/. Each skill is linked there (copied on Windows) from that source.
 
-    A destination that already exists without our marker (user-authored, or a symlink created by
-    `npx skills add`) is never overwritten.
-    """
-    src_root = root / ".agents" / "skills"
-    out: list[tuple[str, str]] = []
-    if not src_root.is_dir():
-        return out
-    for skill_dir in sorted(src_root.iterdir()):
-        src = skill_dir / "SKILL.md"
-        if not src.is_file():
+OUR_MIRRORS = ("link", "placeholder", "copy", "absent")
+
+
+def skill_mirror_target(name: str) -> str:
+    return f"../../.agents/skills/{name}"
+
+
+def source_skill_names(root: Path) -> list[str]:
+    src = root / ".agents" / "skills"
+    if not src.is_dir():
+        return []
+    return sorted(d.name for d in src.iterdir() if (d / "SKILL.md").is_file())
+
+
+def mirrors_are_source(root: Path) -> bool:
+    """The user linked .claude/skills to .agents/skills as a whole: nothing to mirror, nothing to delete."""
+    dst, src = root / ".claude" / "skills", root / ".agents" / "skills"
+    try:
+        return dst.exists() and src.exists() and dst.resolve() == src.resolve()
+    except OSError:
+        return False
+
+
+def mirror_state(root: Path, name: str) -> str:
+    """What sits at .claude/skills/<name>: one of OUR_MIRRORS, or 'foreign' (never touched)."""
+    dst = root / ".claude" / "skills" / name
+    target = skill_mirror_target(name)
+    try:
+        if dst.is_symlink():
+            return "link" if os.readlink(dst).replace("\\", "/") == target else "foreign"
+        if dst.is_file():
+            return "placeholder" if dst.read_bytes().strip() == target.encode("utf-8") else "foreign"
+        if dst.is_dir():
+            marked = (dst / "SKILL.md").is_file() and SKILL_MIRROR_MARKER in (dst / "SKILL.md").read_text(encoding="utf-8")
+            return "copy" if marked else "foreign"
+    except (OSError, UnicodeDecodeError):
+        return "foreign"
+    return "foreign" if dst.exists() else "absent"
+
+
+def remove_path(path: Path) -> None:
+    """Delete a link, file or folder. A link is unlinked and never followed."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def skill_support_files(skill_dir: Path) -> dict[str, Path]:
+    return {
+        item.relative_to(skill_dir).as_posix(): item
+        for item in sorted(skill_dir.rglob("*"))
+        if item.is_file() and item != skill_dir / "SKILL.md" and "__pycache__" not in item.parts
+    }
+
+
+def mirror_copy_is_current(root: Path, name: str) -> bool:
+    src, dst = root / ".agents" / "skills" / name, root / ".claude" / "skills" / name
+    try:
+        if (dst / "SKILL.md").read_text(encoding="utf-8") != mark_skill_mirror((src / "SKILL.md").read_text(encoding="utf-8")):
+            return False
+        wanted, found = skill_support_files(src), skill_support_files(dst)
+        return wanted.keys() == found.keys() and all(
+            wanted[rel].read_bytes().replace(b"\r\n", b"\n") == found[rel].read_bytes().replace(b"\r\n", b"\n")
+            for rel in wanted
+        )
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def skill_mirror_drift(root: Path) -> list[str]:
+    """Mirrors that do not give Claude Code the current skill. A link or a current copy are both fine."""
+    if mirrors_are_source(root):
+        return []
+    drift: list[str] = []
+    for name in source_skill_names(root):
+        state = mirror_state(root, name)
+        rel = f".claude/skills/{name}"
+        if state in ("absent", "placeholder"):
+            drift.append(f"{rel} ({'missing' if state == 'absent' else 'placeholder file instead of a link'})")
+        elif state == "link" and not (root / rel / "SKILL.md").is_file():
+            drift.append(f"{rel} (broken link)")
+        elif state == "copy" and not mirror_copy_is_current(root, name):
+            drift.append(f"{rel} (stale copy)")
+    return drift
+
+
+def write_skill_copy(root: Path, name: str) -> None:
+    src, dst = root / ".agents" / "skills" / name, root / ".claude" / "skills" / name
+    text = mark_skill_mirror((src / "SKILL.md").read_text(encoding="utf-8"))
+    remove_path(dst)
+    dst.mkdir(parents=True)
+    (dst / "SKILL.md").write_text(text, encoding="utf-8", newline="\n")
+    for rel, item in skill_support_files(src).items():
+        out = dst / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, out)
+
+
+def link_skill(root: Path, name: str) -> bool:
+    """Make .claude/skills/<name> a relative link to the source; False when this system cannot."""
+    dst = root / ".claude" / "skills" / name
+    remove_path(dst)
+    try:
+        os.symlink(skill_mirror_target(name), dst, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    if (dst / "SKILL.md").is_file():
+        return True
+    dst.unlink()  # .claude/ is itself a link elsewhere, so the relative target does not resolve
+    return False
+
+
+def sync_skill_mirrors(root: Path, enabled: bool, target_os: str) -> None:
+    claude_skills = root / ".claude" / "skills"
+    if mirrors_are_source(root):
+        return
+    if (claude_skills.exists() or claude_skills.is_symlink()) and not claude_skills.is_dir():
+        if enabled:
+            print("Skipped skill mirrors: .claude/skills is not a folder here. Delete it and run sync again.")
+        return
+    names = source_skill_names(root) if enabled else []
+    if claude_skills.is_dir():
+        for entry in sorted(claude_skills.iterdir()):
+            if entry.name not in names and mirror_state(root, entry.name) in OUR_MIRRORS:
+                remove_path(entry)
+
+    windows = target_os == "windows" or (target_os == "auto" and is_windows())
+    copy_wanted = str(load_policy(root).get("skills_mirror", "auto")).lower() == "copy"
+    replaced_placeholder = False
+    for name in names:
+        state = mirror_state(root, name)
+        if state not in OUR_MIRRORS:
             continue
-        dst = root / ".claude" / "skills" / skill_dir.name / "SKILL.md"
-        dst_dir = dst.parent
-        if dst_dir.is_symlink():
-            continue
-        if dst_dir.exists():
-            try:
-                if not dst.is_file() or SKILL_MIRROR_MARKER not in dst.read_text(encoding="utf-8"):
-                    continue
-            except OSError:
+        claude_skills.mkdir(parents=True, exist_ok=True)
+        replaced_placeholder = replaced_placeholder or state == "placeholder"
+        valid_link = state == "link" and (claude_skills / name / "SKILL.md").is_file()
+        if not copy_wanted:
+            if valid_link and (not windows or is_windows()):
                 continue
-        try:
-            out.append((skill_dir.name, src.read_text(encoding="utf-8")))
-        except OSError:
-            continue
-    return out
+            if not windows and link_skill(root, name):
+                continue
+        write_skill_copy(root, name)
+    if replaced_placeholder:
+        print('Hint: a skill link was checked out as a plain file. Set "skills_mirror": "copy" in '
+              ".harness/autonomy.json so that every machine generates the same files.")
 
 
 def mark_skill_mirror(text: str) -> str:
@@ -990,34 +1110,13 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
 
-    # Drop stale skill mirrors (source skill removed, or claude adapter disabled)
-    claude_skills = root / ".claude" / "skills"
-    if claude_skills.is_dir():
-        for mirror_dir in sorted(claude_skills.iterdir()):
-            mirror = mirror_dir / "SKILL.md"
-            if mirror_dir.is_symlink() or not mirror.is_file():
-                continue
-            try:
-                if SKILL_MIRROR_MARKER in mirror.read_text(encoding="utf-8"):
-                    shutil.rmtree(mirror_dir)
-            except OSError:
-                pass
-
     for rel, content in files.items():
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8", newline="\n")
 
-    # Copy supporting files (references, scripts, assets) of each mirrored skill
-    for rel in files:
-        parts = Path(rel).parts
-        if len(parts) == 4 and parts[:2] == (".claude", "skills") and parts[3] == "SKILL.md":
-            src_dir = root / ".agents" / "skills" / parts[2]
-            for item in sorted(src_dir.rglob("*")):
-                if item.is_file() and item.name != "SKILL.md" and "__pycache__" not in item.parts:
-                    out = root / ".claude" / "skills" / parts[2] / item.relative_to(src_dir)
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(item, out)
+    active = parse_adapters_arg(adapters or load_policy(root).get("adapters") or list(DEFAULT_ADAPTERS))
+    sync_skill_mirrors(root, "claude" in active, args.os.lower())
 
     print(f"Synced adapters for '{project_name}': {', '.join(generated_agents)}")
     return 0
@@ -2948,6 +3047,79 @@ def ensure_cache_ignored(root: Path) -> None:
     ignore.write_text(head + "".join(f"{entry}\n" for entry in missing), encoding="utf-8", newline="\n")
 
 
+def load_models_seen(root: Path) -> dict[str, dict[str, str]]:
+    """{host: {model, on}} as the Stop hook last saw it."""
+    try:
+        data = json.loads((root / MODEL_SEEN_REL).read_text(encoding="utf-8"))
+        return {str(host): {"model": str(seen["model"]), "on": str(seen.get("on", ""))} for host, seen in data.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def remember_model(root: Path, host: str, model: Any) -> None:
+    """Note which model the session ran, for doctor. Nothing here may change what the Stop hook does."""
+    try:
+        if not (root / ".harness").is_dir() or not isinstance(model, str) or len(model) > 100 \
+                or not _MODEL_ID_RE.fullmatch(model):
+            return
+        seen = load_models_seen(root)
+        entry = {"model": model, "on": dt.date.today().isoformat()}
+        if seen.get(host) == entry:
+            return
+        seen[host] = entry
+        ensure_cache_ignored(root)
+        path = root / MODEL_SEEN_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(seen, indent=2) + "\n", encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+
+
+def normalize_model_id(model: str) -> str:
+    """The bare model name, without provider prefix, context suffix, API version or date."""
+    name = model.strip().lower()
+    name = re.sub(r"\[[^\]]*\]$", "", name)
+    name = name.rsplit("/", 1)[-1]
+    name = name.split("anthropic.", 1)[-1]
+    name = re.sub(r"-v\d+(:\d+)?$", "", name)
+    return re.sub(r"[-@]\d{8}$", "", name)
+
+
+def harness_review_check(root: Path, explicit: str) -> tuple[str, str, str]:
+    """Instructions written for an older model can hold a newer one back."""
+    meta = load_harness_meta(root)
+    reviewed_on = str(meta.get("reviewed_on") or "")
+    reviewed_model = str(meta.get("reviewed_with_model") or "")
+    reviewed = {normalize_model_id(x) for x in reviewed_model.split(",") if x.strip()}
+    seen = {} if explicit else load_models_seen(root)
+    diet_hint = "A/B your skills with `eval`, trim what no longer helps, then run mark-reviewed"
+    if not reviewed_on:
+        return ("PASS", "harness_review",
+                f"No review recorded yet ({HARNESS_META_REL}); run mark-reviewed --model <id> after tuning")
+    try:
+        age_days = (dt.date.today() - dt.date.fromisoformat(reviewed_on)).days
+    except ValueError:
+        age_days = REVIEW_MAX_AGE_DAYS + 1
+    if explicit and reviewed and normalize_model_id(explicit) not in reviewed:
+        return ("WARN", "harness_review", f"Tuned for {reviewed_model} but running {explicit}. {diet_hint}")
+    for host, entry in sorted(seen.items()):
+        current = normalize_model_id(entry["model"])
+        same_vendor = {x for x in reviewed if x.split("-")[0] == current.split("-")[0]}
+        if same_vendor and current not in same_vendor:
+            return ("WARN", "harness_review",
+                    f"Tuned for {reviewed_model} but the last {host} session ran {entry['model']}. {diet_hint}. "
+                    f"If you use both, run mark-reviewed --model {reviewed_model},{entry['model']}")
+    if age_days > REVIEW_MAX_AGE_DAYS:
+        return ("WARN", "harness_review",
+                f"Last reviewed {age_days} days ago ({reviewed_model or 'model not recorded'}). {diet_hint}")
+    detail = f"Reviewed {age_days} day(s) ago with {reviewed_model or 'unspecified model'}"
+    if not explicit and not seen:
+        detail += "; current model unknown (pass --model or set HARNESS_MODEL)"
+    elif not reviewed:
+        detail += "; current model " + (explicit or ", ".join(sorted({e["model"] for e in seen.values()})))
+    return ("PASS", "harness_review", detail)
+
+
 def run_stop_verify(root: Path, policy: dict[str, Any]) -> tuple[bool, str]:
     """Run `verify --fast` as a subprocess of this engine; returns (passed, combined output). A timeout fails."""
     try:
@@ -3009,6 +3181,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
         return allow_stop()
 
     repo_root = resolve_repo_root(payload.get("cwd") if isinstance(payload.get("cwd"), str) else None)
+    remember_model(repo_root, host, payload.get("model"))
     policy = load_policy(repo_root)
     mode = str(policy.get("stop_hook_mode", "warn")).lower()
     # Running the checks is Claude-only (other hosts time hooks out after ~15 s) and independent of stop_hook_mode.
@@ -4200,6 +4373,10 @@ def write_harness_meta(root: Path, model: str) -> None:
     meta = load_harness_meta(root)
     meta["reviewed_with_model"] = model
     meta["reviewed_on"] = dt.date.today().isoformat()
+    save_harness_meta(root, meta)
+
+
+def save_harness_meta(root: Path, meta: dict[str, Any]) -> None:
     meta_p = root / HARNESS_META_REL
     meta_p.parent.mkdir(parents=True, exist_ok=True)
     meta_p.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
@@ -4210,8 +4387,18 @@ def cmd_mark_reviewed(args: argparse.Namespace) -> int:
     if not (root / ".harness").is_dir():
         sys.stderr.write(f"Error: no .harness/ directory in {root}\n")
         return 1
-    write_harness_meta(root, args.model or "")
-    print(f"Recorded harness review: model={args.model or 'unspecified'} date={dt.date.today().isoformat()} ({HARNESS_META_REL})")
+    model, source = args.model or "", ""
+    if not model:
+        seen = load_models_seen(root)
+        model = ",".join(dict.fromkeys(entry["model"] for _, entry in sorted(seen.items())))
+        if model:
+            source = f" (detected from the last {', '.join(sorted(seen))} session)"
+        else:
+            sys.stderr.write("Warning: no model detected; pass --model <id> so that a model change can be noticed.\n")
+    write_harness_meta(root, model)
+    (root / MODEL_SEEN_REL).unlink(missing_ok=True)  # it describes sessions before this review
+    print(f"Recorded harness review: model={model or 'unspecified'}{source} "
+          f"date={dt.date.today().isoformat()} ({HARNESS_META_REL})")
     return 0
 
 
@@ -4230,7 +4417,11 @@ def load_eval(root: Path, eval_id: str) -> tuple[Path, dict[str, Any]]:
     meta_p = eval_dir / "eval.json"
     if not meta_p.is_file():
         raise ValueError(f"no eval named {eval_id!r} (expected {meta_p})")
-    return eval_dir, json.loads(meta_p.read_text(encoding="utf-8"))
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    # Evals started before --runs stored one path per arm
+    meta["arms"] = {arm: [paths] if isinstance(paths, str) else list(paths) for arm, paths in meta.get("arms", {}).items()}
+    meta.setdefault("runs", len(meta["arms"].get("with", [])) or 1)
+    return eval_dir, meta
 
 
 def parse_verdict_file(path_str: str) -> dict[str, Any] | None:
@@ -4245,6 +4436,57 @@ def parse_verdict_file(path_str: str) -> dict[str, Any] | None:
         if sev in counts:
             counts[sev] += 1
     return {"verdict": data.get("verdict"), "cycle": data.get("cycle"), **counts}
+
+
+def parse_session_file(path: Path) -> dict[str, Any] | None:
+    """Time, turns and cost from `claude -p --output-format json` (one result object, or a list with one)."""
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if isinstance(data, list):
+        data = next((x for x in data if isinstance(x, dict) and x.get("type") == "result"), {})
+    if not isinstance(data, dict):
+        return None
+    return {key: data[key] for key in ("duration_ms", "num_turns", "total_cost_usd")
+            if isinstance(data.get(key), (int, float))}
+
+
+def eval_run_names(runs: int) -> list[tuple[str, int, str]]:
+    """(arm, run, folder name), interleaved so that both arms are run under similar conditions."""
+    return [(arm, run, arm if runs == 1 else f"{arm}-{run}") for run in range(1, runs + 1) for arm in ("with", "without")]
+
+
+def add_eval_arm(root: Path, arm_dir: Path, base: str, arm: str, skill: str) -> None:
+    arm_dir.parent.mkdir(parents=True, exist_ok=True)
+    res = git_out(root, "worktree", "add", "--detach", str(arm_dir), base)
+    if res.returncode != 0:
+        raise ValueError(f"git worktree add failed: {res.stderr.strip()}")
+    # Both arms start from the skills currently on disk; the control arm then drops the skill under test
+    for rel in SKILL_DIRS_REL:
+        src, dst = root / rel, arm_dir / rel
+        remove_path(dst)
+        # A relative link to the sibling source folder stays a link; any other one is copied as files
+        if src.is_symlink() and os.readlink(src).replace("\\", "/") == "../.agents/skills":
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(os.readlink(src), dst, target_is_directory=True)
+        elif src.is_dir():
+            shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+        if arm == "without":
+            if skill == "all":
+                remove_path(dst)
+            elif not (rel == ".claude/skills" and mirrors_are_source(arm_dir)):
+                remove_path(dst / skill)
+
+
+def remove_eval_arms(root: Path, arm_dirs: list[Path]) -> None:
+    for arm_dir in arm_dirs:
+        git_out(root, "worktree", "remove", "--force", str(arm_dir))
+        if arm_dir.exists():
+            shutil.rmtree(arm_dir, ignore_errors=True)
+    git_out(root, "worktree", "prune")
+    for parent in {d.parent for d in arm_dirs}:
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -4273,6 +4515,9 @@ def eval_start(root: Path, args: argparse.Namespace) -> int:
     if not git_out(root, "ls-files", ".harness/TASKS.json").stdout.strip():
         raise ValueError("commit the harness first: eval arms are git worktrees of HEAD")
     base = head.stdout.strip()
+    runs = args.runs
+    if not 1 <= runs <= 10:
+        raise ValueError("--runs must be between 1 and 10")
 
     eval_id = args.id or f"{dt.date.today().isoformat()}-{skill}"
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", eval_id):
@@ -4284,26 +4529,17 @@ def eval_start(root: Path, args: argparse.Namespace) -> int:
     if arms_root.exists():
         raise ValueError(f"{arms_root} already exists")
 
-    arms: dict[str, str] = {}
-    for arm in ("with", "without"):
-        arm_dir = arms_root / arm
-        arm_dir.parent.mkdir(parents=True, exist_ok=True)
-        res = git_out(root, "worktree", "add", "--detach", str(arm_dir), base)
-        if res.returncode != 0:
-            raise ValueError(f"git worktree add failed: {res.stderr.strip()}")
-        # Both arms start from the skills currently on disk; the control arm then drops the skill under test
-        for rel in SKILL_DIRS_REL:
-            src, dst = root / rel, arm_dir / rel
-            if dst.exists():
-                shutil.rmtree(dst)
-            if src.is_dir():
-                shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
-            if arm == "without" and dst.is_dir():
-                if skill == "all":
-                    shutil.rmtree(dst)
-                elif (dst / skill).exists():
-                    shutil.rmtree(dst / skill)
-        arms[arm] = str(arm_dir)
+    arms: dict[str, list[str]] = {"with": [], "without": []}
+    started: list[Path] = []
+    try:
+        for arm, _, folder in eval_run_names(runs):
+            started.append(arms_root / folder)
+            add_eval_arm(root, arms_root / folder, base, arm, skill)
+            arms[arm].append(str(arms_root / folder))
+    except BaseException:
+        remove_eval_arms(root, started)
+        shutil.rmtree(arms_root, ignore_errors=True)
+        raise
 
     eval_dir.mkdir(parents=True)
     meta = {
@@ -4312,65 +4548,151 @@ def eval_start(root: Path, args: argparse.Namespace) -> int:
         "task": args.task or "",
         "base": base,
         "created": dt.date.today().isoformat(),
+        "runs": runs,
         "arms": arms,
     }
     (eval_dir / "eval.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-    print(f"Eval '{eval_id}' ready (skill under test: {skill}, base {base[:10]}).")
-    print(f"  with skill:    {arms['with']}")
-    print(f"  without skill: {arms['without']}")
+    print(f"Eval '{eval_id}' ready (skill under test: {skill}, base {base[:10]}, runs per arm: {runs}).")
+    for arm, run, _ in eval_run_names(runs):
+        print(f"  {arm} skill, run {run}: {arms[arm][run - 1]}")
+        print(f"      optional evidence: verdict-{arm}-{run}.json, session-{arm}-{run}.json")
     print("Next:")
-    print("  1. Open a fresh agent session in EACH folder and give both the exact same prompt"
+    print("  1. Open a fresh agent session in EACH folder, in the order above, and give all the exact same prompt"
           + (f" (task {args.task})." if args.task else "."))
     print("  2. Let each run finish on its own; do not help one arm more than the other.")
-    print("  3. Optionally save each arm's Senior Review verdict JSON to a file.")
-    print(f"  4. Run: eval score --id {eval_id} [--verdict-with FILE --verdict-without FILE]")
+    print(f"  3. Optionally save into {EVALS_REL}/{eval_id}/ each run's Senior Review verdict and the output of")
+    print('     `claude -p "<prompt>" --output-format json`, under the names above. These folders are new: open each one')
+    print("     once in Claude Code and accept the trust prompt first, or `claude -p` runs without the project's")
+    print("     instructions and permission rules.")
+    print(f"  4. Run: eval score --id {eval_id}" + ("  [--verdict-with FILE --verdict-without FILE]" if runs == 1 else ""))
     return 0
+
+
+def plain_number(value: float) -> str:
+    value = round(value, 4)
+    return str(int(value)) if value == int(value) else str(value)
+
+
+def eval_value(run: dict[str, Any], key: str) -> Any:
+    """One signal of one run; None when the file that gives it was not provided."""
+    if key.startswith("review."):
+        return None if run["review"] is None else run["review"].get(key.split(".", 1)[1])
+    if key.startswith("session."):
+        value = (run["session"] or {}).get(key.split(".", 1)[1])
+        return round(value / 60000, 1) if value is not None and key == "session.duration_ms" else value
+    return run[key]
+
+
+def eval_cell(runs: list[dict[str, Any]], key: str) -> str:
+    """One run shows the value; several show the spread, and how many did not provide it."""
+    values = [eval_value(run, key) for run in runs]
+    if len(runs) == 1:
+        value = values[0]
+        if isinstance(value, bool):
+            return "pass" if value else "FAIL"
+        if value is None:
+            return "not provided"
+        return plain_number(value) if isinstance(value, (int, float)) else str(value)
+    if key == "verify_passed":
+        return f"{sum(values)}/{len(values)} pass"
+    given = [v for v in values if v is not None]
+    if not given:
+        return "not provided"
+    if key == "review.verdict":
+        text = ", ".join(f"{v} {given.count(v)}" for v in dict.fromkeys(str(v) for v in given))
+    elif all(isinstance(v, (int, float)) for v in given):
+        ordered = sorted(given)
+        middle = (ordered[(len(ordered) - 1) // 2] + ordered[len(ordered) // 2]) / 2
+        text = f"{plain_number(middle)} ({plain_number(ordered[0])} to {plain_number(ordered[-1])})"
+    else:
+        text = ", ".join(str(v) for v in given)
+    missing = len(values) - len(given)
+    return text + (f" ({missing} not provided)" if missing else "")
+
+
+def eval_reading(results: dict[str, Any]) -> str:
+    runs = results["runs"]
+    w, wo = results["with"]["runs"], results["without"]["runs"]
+    unfinished = [arm if runs == 1 else f"{arm}-{n}"
+                  for arm, n, _ in eval_run_names(runs) if not results[arm]["runs"][n - 1]["files_changed"]]
+    if runs == 1 and len(unfinished) == 2:
+        return "Neither arm changed any file yet; run the task in both folders before scoring."
+    if unfinished:
+        return (f"Unfinished: {', '.join(f'`{x}`' for x in unfinished)} changed no file. "
+                "No conclusion until every run has done the task.")
+    passed_w, passed_wo = sum(r["verify_passed"] for r in w), sum(r["verify_passed"] for r in wo)
+    counts = "" if runs == 1 else f" ({passed_w}/{runs} against {passed_wo}/{runs})"
+    if passed_w - passed_wo > runs / 2:
+        return f"The skill arm passes verification and the control arm does not{counts}: the skill is earning its place."
+    if passed_wo - passed_w > runs / 2:
+        return (f"The control arm passes verification and the skill arm does not{counts}: "
+                "the skill may be holding the model back. Trim or remove it.")
+    if all(r["review"] is not None for r in w + wo):
+        checks = "Verification agrees" if passed_w == passed_wo else f"Verification is too close to decide{counts}"
+        blocking_w = [r["review"]["P0"] + r["review"]["P1"] for r in w]
+        blocking_wo = [r["review"]["P0"] + r["review"]["P1"] for r in wo]
+        if max(blocking_w) < min(blocking_wo):
+            return f"{checks}; the skill arm has fewer blocking findings, so the skill helps."
+        if min(blocking_w) > max(blocking_wo):
+            return (f"{checks}; the control arm has fewer blocking findings. "
+                    "The skill is not helping: trim or remove it.")
+    return ("No measurable difference on these signals. Compare the diffs by hand; if the control arm is as good, "
+            "the skill is only costing context and can be trimmed or removed.")
+
+
+def score_eval_run(arm_dir: Path, base: str, fast: bool, verdict_file: str, session_file: Path) -> dict[str, Any]:
+    if not arm_dir.is_dir():
+        raise ValueError(f"arm folder is gone: {arm_dir}")
+    excludes = [f":(exclude){rel}" for rel in SKILL_DIRS_REL]
+    git_out(arm_dir, "add", "-A")
+    numstat = git_out(arm_dir, "diff", "--cached", "--numstat", base, "--", ".", *excludes).stdout
+    files = added = deleted = 0
+    for line in numstat.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            files += 1
+            added += int(parts[0]) if parts[0].isdigit() else 0
+            deleted += int(parts[1]) if parts[1].isdigit() else 0
+    commits = git_out(arm_dir, "rev-list", "--count", f"{base}..HEAD").stdout.strip() or "0"
+    mode = "--fast" if fast else "--full"
+    started = dt.datetime.now()
+    verify = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "verify", mode, "--target", str(arm_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    evidence: dict[str, Any] = {}
+    for key, path, parse in (("review", verdict_file, parse_verdict_file), ("session", session_file, parse_session_file)):
+        try:
+            evidence[key] = parse(path)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"cannot read {path}: {exc}") from exc
+    return {
+        "files_changed": files,
+        "lines_added": added,
+        "lines_deleted": deleted,
+        "commits": int(commits),
+        "verify_mode": mode.lstrip("-"),
+        "verify_passed": verify.returncode == 0,
+        "verify_seconds": round((dt.datetime.now() - started).total_seconds(), 1),
+        **evidence,
+    }
 
 
 def eval_score(root: Path, args: argparse.Namespace) -> int:
     eval_dir, meta = load_eval(root, args.id)
-    verdict_files = {"with": args.verdict_with, "without": args.verdict_without}
-    excludes = [f":(exclude){rel}" for rel in SKILL_DIRS_REL]
-    results: dict[str, dict[str, Any]] = {}
-
-    for arm in ("with", "without"):
-        arm_dir = Path(meta["arms"][arm])
-        if not arm_dir.is_dir():
-            raise ValueError(f"arm folder is gone: {arm_dir}")
-        git_out(arm_dir, "add", "-A")
-        numstat = git_out(arm_dir, "diff", "--cached", "--numstat", meta["base"], "--", ".", *excludes).stdout
-        files = added = deleted = 0
-        for line in numstat.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                files += 1
-                added += int(parts[0]) if parts[0].isdigit() else 0
-                deleted += int(parts[1]) if parts[1].isdigit() else 0
-        commits = git_out(arm_dir, "rev-list", "--count", f"{meta['base']}..HEAD").stdout.strip() or "0"
-        mode = "--fast" if args.fast else "--full"
-        started = dt.datetime.now()
-        verify = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "verify", mode, "--target", str(arm_dir)],
-            capture_output=True, text=True, check=False,
-        )
-        results[arm] = {
-            "files_changed": files,
-            "lines_added": added,
-            "lines_deleted": deleted,
-            "commits": int(commits),
-            "verify_mode": mode.lstrip("-"),
-            "verify_passed": verify.returncode == 0,
-            "verify_seconds": round((dt.datetime.now() - started).total_seconds(), 1),
-            "review": parse_verdict_file(verdict_files[arm]),
-        }
-
-    def cell(arm: str, key: str) -> str:
-        review = results[arm]["review"]
-        if key.startswith("review."):
-            return "not provided" if review is None else str(review.get(key.split(".", 1)[1]))
-        val = results[arm][key]
-        return ("pass" if val else "FAIL") if isinstance(val, bool) else str(val)
+    runs = int(meta["runs"])
+    flags = {"with": args.verdict_with, "without": args.verdict_without}
+    if runs > 1 and any(flags.values()):
+        names = ", ".join(f"verdict-{arm}-{n}.json" for arm, n, _ in eval_run_names(runs))
+        raise ValueError(f"--verdict-with/--verdict-without only work with one run; save {names} in {eval_dir}")
+    results: dict[str, Any] = {"runs": runs, "with": {"runs": []}, "without": {"runs": []}}
+    for arm, n, _ in eval_run_names(runs):
+        saved = eval_dir / f"verdict-{arm}-{n}.json"
+        results[arm]["runs"].append(score_eval_run(
+            Path(meta["arms"][arm][n - 1]), meta["base"], args.fast,
+            flags[arm] or (str(saved) if saved.is_file() else ""), eval_dir / f"session-{arm}-{n}.json",
+        ))
 
     rows = [
         ("Deterministic verify", "verify_passed"),
@@ -4384,27 +4706,10 @@ def eval_score(root: Path, args: argparse.Namespace) -> int:
         ("P1 findings", "review.P1"),
         ("P2 findings", "review.P2"),
     ]
-    w, wo = results["with"], results["without"]
-    if not w["files_changed"] and not wo["files_changed"]:
-        reading = "Neither arm changed any file yet; run the task in both folders before scoring."
-    elif w["verify_passed"] and not wo["verify_passed"]:
-        reading = "The skill arm passes verification and the control arm does not: the skill is earning its place."
-    elif wo["verify_passed"] and not w["verify_passed"]:
-        reading = "The control arm passes verification and the skill arm does not: the skill may be holding the model back. Trim or remove it."
-    else:
-        blocking = lambda r: None if r["review"] is None else r["review"]["P0"] + r["review"]["P1"]
-        bw, bwo = blocking(w), blocking(wo)
-        if bw is not None and bwo is not None and bw != bwo:
-            reading = (
-                "Verification agrees; the skill arm has fewer blocking findings, so the skill helps."
-                if bw < bwo else
-                "Verification agrees; the control arm has fewer blocking findings. The skill is not helping: trim or remove it."
-            )
-        else:
-            reading = (
-                "No measurable difference on these signals. Compare the diffs by hand; if the control arm is as good, "
-                "the skill is only costing context and can be trimmed or removed."
-            )
+    every = results["with"]["runs"] + results["without"]["runs"]
+    rows += [row for row in (("Session minutes", "session.duration_ms"), ("Session turns", "session.num_turns"),
+                             ("Session cost (USD)", "session.total_cost_usd"))
+             if any(eval_value(run, row[1]) is not None for run in every)]
 
     lines = [
         f"# Skill eval: {meta['id']}",
@@ -4412,17 +4717,25 @@ def eval_score(root: Path, args: argparse.Namespace) -> int:
         f"- **Skill under test:** `{meta['skill']}`",
         f"- **Task:** {meta.get('task') or 'not specified'}",
         f"- **Base commit:** `{meta['base'][:10]}`",
-        f"- **Scored on:** {dt.date.today().isoformat()} (verify mode: {w['verify_mode']})",
+        f"- **Scored on:** {dt.date.today().isoformat()} (verify mode: {every[0]['verify_mode']})",
+        f"- **Runs per arm:** {runs}",
         "",
         "| Signal | With skill | Without skill |",
         "| :--- | :--- | :--- |",
     ]
-    lines += [f"| {label} | {cell('with', key)} | {cell('without', key)} |" for label, key in rows]
+    lines += [f"| {label} | {eval_cell(results['with']['runs'], key)} | {eval_cell(results['without']['runs'], key)} |"
+              for label, key in rows]
+    if runs > 1:
+        lines += ["", "| Run | " + " | ".join(label for label, _ in rows) + " |", "| :--- " * (len(rows) + 1) + "|"]
+        lines += [f"| {arm}-{n} | " + " | ".join(eval_cell([results[arm]["runs"][n - 1]], key) for _, key in rows) + " |"
+                  for arm, n, _ in eval_run_names(runs)]
     lines += [
         "",
-        f"**Reading:** {reading}",
+        f"**Reading:** {eval_reading(results)}",
         "",
-        "One run per arm is a weak signal: model output varies between runs. Repeat the eval before removing a skill that guards a safety rule.",
+        "Fewer than three runs per arm is a weak signal: model output varies between runs. Repeat with `--runs 3`."
+        if runs < 3 else
+        "The ranges show how much runs vary. Repeat on a second task before removing a skill that guards a safety rule.",
         "",
     ]
     report = "\n".join(lines)
@@ -4435,17 +4748,11 @@ def eval_score(root: Path, args: argparse.Namespace) -> int:
 
 def eval_clean(root: Path, args: argparse.Namespace) -> int:
     eval_dir, meta = load_eval(root, args.id)
-    arms_root = None
-    for arm_path in meta.get("arms", {}).values():
-        arm_dir = Path(arm_path)
-        arms_root = arm_dir.parent
-        git_out(root, "worktree", "remove", "--force", str(arm_dir))
-        if arm_dir.exists():
-            shutil.rmtree(arm_dir, ignore_errors=True)
-    git_out(root, "worktree", "prune")
-    if arms_root and arms_root.is_dir() and not any(arms_root.iterdir()):
-        arms_root.rmdir()
-    if not args.keep_report:
+    remove_eval_arms(root, [Path(p) for paths in meta["arms"].values() for p in paths])
+    if args.keep_report:
+        for session in eval_dir.glob("session-*.json"):  # they hold session ids
+            session.unlink()
+    else:
         shutil.rmtree(eval_dir, ignore_errors=True)
     print(f"Cleaned eval '{meta['id']}'" + (" (report kept)" if args.keep_report else ""))
     return 0
@@ -4837,6 +5144,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             record("PASS", "hook_os_compatibility", f"Hook commands match current OS ({platform.system()})")
 
+        if "claude" in active_adapters:
+            drifted += skill_mirror_drift(root)
         if drifted:
             record("WARN", "adapter_drift", f"Out-of-sync adapter(s): {', '.join(drifted)} (run sync-adapters)")
         else:
@@ -4942,25 +5251,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except (ValueError, json.JSONDecodeError) as exc:
         record("FAIL", "third_party_skills", f"Invalid {SKILLS_LOCK_REL}: {exc}")
 
-    # 9. Harness review freshness: instructions written for an older model can hold a newer one back
-    meta = load_harness_meta(root)
-    reviewed_on = str(meta.get("reviewed_on") or "")
-    reviewed_model = str(meta.get("reviewed_with_model") or "")
-    current_model = str(getattr(args, "model", "") or os.environ.get("HARNESS_MODEL") or "")
-    diet_hint = "A/B your skills with `eval`, trim what no longer helps, then run mark-reviewed"
-    if not reviewed_on:
-        record("PASS", "harness_review", f"No review recorded yet ({HARNESS_META_REL}); run mark-reviewed --model <id> after tuning")
-    else:
-        try:
-            age_days = (dt.date.today() - dt.date.fromisoformat(reviewed_on)).days
-        except ValueError:
-            age_days = REVIEW_MAX_AGE_DAYS + 1
-        if current_model and reviewed_model and current_model != reviewed_model:
-            record("WARN", "harness_review", f"Tuned for {reviewed_model} but running {current_model}. {diet_hint}")
-        elif age_days > REVIEW_MAX_AGE_DAYS:
-            record("WARN", "harness_review", f"Last reviewed {age_days} days ago ({reviewed_model or 'model not recorded'}). {diet_hint}")
-        else:
-            record("PASS", "harness_review", f"Reviewed {age_days} day(s) ago with {reviewed_model or 'unspecified model'}")
+    # 9. Harness review freshness
+    record(*harness_review_check(root, str(getattr(args, "model", "") or os.environ.get("HARNESS_MODEL") or "")))
 
     fails = sum(1 for c in checks if c["status"] == "FAIL")
     warns = sum(1 for c in checks if c["status"] == "WARN")
@@ -5037,9 +5329,10 @@ def topology_replacements(topology: str, domain_skills: list[str]) -> dict[str, 
         return {
             "{{OPERATING_MODEL}}": (
                 "## Operating Model (One Agent, Many Skills)\n\n"
-                "Do the work yourself, loading the project skills that match the files you touch; capture new "
-                "expertise as a skill. Never create or delegate to specialist subagents: the only one is "
-                "**`senior-reviewer`**, for isolation (fresh context, read-only). Parallel work runs in separate "
+                "Do the work yourself. Before any edit, even a small one, read "
+                "`.agents/skills/project-knowledge/SKILL.md` and the skills that match the files you touch; save "
+                "new expertise as a skill. Read-only search helpers are fine; no specialist subagents except "
+                "**`senior-reviewer`** (fresh, read-only). Parallel work uses separate "
                 "`git worktree` sessions."
             ),
             "{{ROLES_MAP_LINE}}": "- **Subagents (`solo` topology):** only `senior-reviewer` (`.harness/roles/06-senior-reviewer.md`)",
@@ -5058,7 +5351,8 @@ def topology_replacements(topology: str, domain_skills: list[str]) -> dict[str, 
         "{{OPERATING_MODEL}}": (
             "## Operating Model (Legacy Multi-Role Topology)\n\n"
             "The main session acts as `orchestrator` (`.harness/roles/01-orchestrator.md`) and delegates each "
-            "task to its `owner_role` subagent defined in `.harness/roles/`. `senior-reviewer` always runs in a "
+            "task to its `owner_role` subagent defined in `.harness/roles/`. Whoever edits first reads "
+            "`.agents/skills/project-knowledge/SKILL.md`. `senior-reviewer` always runs in a "
             "fresh, read-only context."
         ),
         "{{ROLES_MAP_LINE}}": f"- **Roles (`{topology_label(topology)}` preset):** `.harness/roles/`",
@@ -5283,11 +5577,12 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     # Listed before anything is written, so only the project's own directories get a line
     replacements["{{INDEX_DIR_LINES}}"] = index_dir_lines(target_dir)
 
-    def render_template(src_rel: str, dst_rel: str) -> None:
+    def render_template(src_rel: str, dst_rel: str) -> str | None:
+        """The text written, or None when the existing file was kept."""
         dst = target_dir / dst_rel
         if dst.is_file() and not args.force:
             print(f"Skipping existing file (use --force to overwrite): {dst}")
-            return
+            return None
         content = (templates_dir / src_rel).read_text(encoding="utf-8")
         for k, v in replacements.items():
             if not v:  # optional line placeholder: drop the whole line, not just leave it blank
@@ -5295,6 +5590,7 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
             content = content.replace(k, v)
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(content, encoding="utf-8", newline="\n")
+        return content
 
     agents_kept = (target_dir / "AGENTS.md").is_file() and not args.force
 
@@ -5363,15 +5659,19 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     for rf in role_map[args.topology]:
         copy_owned(templates_dir / "harness" / "roles" / rf, roles_dst / rf)
 
+    skill_hashes: dict[str, str] = {}
     for skill_name in list(CORE_PROJECT_SKILLS) + list(KNOWLEDGE_PROJECT_SKILLS) + domain_skills:
-        render_template(
+        written = render_template(
             f"project-skills/{skill_name}/SKILL.md.tmpl",
             f".agents/skills/{skill_name}/SKILL.md",
         )
+        if written is not None and skill_name not in KNOWLEDGE_PROJECT_SKILLS + OPTIONAL_KNOWLEDGE_SKILLS:
+            skill_hashes[skill_name] = skill_body_hash(written)
 
     copy_runtime_files(SCRIPT_DIR, target_dir / "scripts" / "harness")
     if not (target_dir / HARNESS_META_REL).is_file():
         write_harness_meta(target_dir, getattr(args, "model", "") or "")
+    record_skill_hashes(target_dir, skill_hashes)
 
     sync_ns = argparse.Namespace(target=str(target_dir), adapters=None, os=args.os)
     rc = cmd_sync(sync_ns)
@@ -5483,6 +5783,7 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
         if not shipped.is_file() or shipped.read_text(encoding="utf-8") != text:
             customized.append(role_p.name)
     repl = {"{{PROJECT_NAME}}": project_name, "{{MAX_REVIEW_CYCLES}}": max_cycles}
+    hashes: dict[str, str] = {}
     for skill_name in ["skillify", *KNOWLEDGE_PROJECT_SKILLS, *wanted]:
         dst = skills_root / skill_name / "SKILL.md"
         if dst.is_file():
@@ -5496,6 +5797,9 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
                 content = content.replace(k, v)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(content, encoding="utf-8", newline="\n")
+            if skill_name in CORE_PROJECT_SKILLS + DOMAIN_PROJECT_SKILLS:
+                hashes[skill_name] = skill_body_hash(content)
+    record_skill_hashes(target_dir, hashes)
 
     # 2. Retire orchestrator and specialist roles (kept under roles/legacy/ for reference)
     legacy_dir = roles_dir / "legacy"
@@ -5546,6 +5850,103 @@ def migrate_to_skills(target_dir: Path, templates_dir: Path, dry_run: bool) -> t
         print("    NOTE: these role files differ from the shipped templates; merge their project-specific rules into the")
         print(f"          matching skill (use the skillify skill): {', '.join(customized)}")
     return 0, changes
+
+
+def split_lessons(text: str) -> tuple[str, str]:
+    """(body, lessons): the lessons run from LESSONS_HEADING to the next level 1 or 2 heading outside a fence."""
+    body: list[str] = []
+    lessons: list[str] = []
+    fence = ""
+    inside = False
+    for line in text.replace("\r\n", "\n").splitlines(keepends=True):
+        mark = re.match(r"[ \t]*(`{3,}|~{3,})", line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and line.strip() == mark.group(1):
+                fence = ""
+        elif mark:
+            fence = mark.group(1)
+        elif re.match(r"#{1,2}[ \t]", line):
+            inside = line.rstrip() == LESSONS_HEADING
+        (lessons if inside else body).append(line)
+    return "".join(body), "".join(lessons)
+
+
+def with_lessons(body: str, lessons: str) -> str:
+    return f"{body.rstrip()}\n\n{lessons.rstrip()}\n" if lessons.strip() else body
+
+
+def skill_body_hash(text: str) -> str:
+    return hashlib.sha256(split_lessons(text)[0].rstrip().encode("utf-8")).hexdigest()
+
+
+def record_skill_hashes(root: Path, hashes: dict[str, str]) -> None:
+    """Remember what the harness last wrote in each skill, so upgrade can tell a project's edits apart."""
+    if not hashes:
+        return
+    meta = load_harness_meta(root)
+    known = meta.get("skills") if isinstance(meta.get("skills"), dict) else {}
+    updated = {**known, **hashes}
+    if updated != meta.get("skills"):
+        meta["skills"] = updated
+        save_harness_meta(root, meta)
+
+
+def backup_path(folder: Path, name: str, content: bytes) -> Path:
+    """<name>.previous.md, numbered so that an earlier, different backup is not overwritten."""
+    path, n = folder / f"{name}.previous.md", 1
+    while path.is_file() and path.read_bytes() != content:
+        n += 1
+        path = folder / f"{name}.previous-{n}.md"
+    return path
+
+
+def refresh_skills(target_dir: Path, rendered: dict[str, str], migrated: bool, dry_run: bool) -> int:
+    """Bring the harness's own skills up to date without losing what the project added. Returns the changes."""
+    recorded = load_harness_meta(target_dir).get("skills")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    updates_dir = target_dir / SKILL_UPDATES_REL
+    advice = f'merge it and move your rules under "{LESSONS_HEADING}"'
+    hashes: dict[str, str] = {}
+    changes = 0
+
+    def scratch(path: Path, content: bytes) -> str:
+        if not dry_run:
+            ensure_cache_ignored(target_dir)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return path.relative_to(target_dir).as_posix()
+
+    for name, new in rendered.items():
+        rel = f".agents/skills/{name}/SKILL.md"
+        dst = target_dir / rel
+        old = dst.read_bytes() if dst.is_file() else None
+        body, lessons = split_lessons((old or b"").decode("utf-8-sig", errors="replace"))
+        note = ""
+        if old is not None:
+            if body.rstrip() == split_lessons(new)[0].rstrip():
+                print(f"  [unchanged] {rel}")
+                hashes[name] = skill_body_hash(new)
+                continue
+            known = recorded.get(name)
+            edited = known != skill_body_hash(body)
+            if known and edited and not migrated:
+                path = scratch(updates_dir / f"{name}.md", with_lessons(new, lessons).encode("utf-8"))
+                print(f"  [{'would keep' if dry_run else 'kept'}] {rel} was edited in this project; "
+                      f"new version {'would go to' if dry_run else 'in'} {path}: {advice}")
+                continue
+            if edited:
+                path = scratch(backup_path(updates_dir, name, old), old)
+                note = f" (previous file {'would be saved to' if dry_run else 'saved to'} {path}: {advice})"
+        if not dry_run:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(with_lessons(new, lessons), encoding="utf-8", newline="\n")
+        hashes[name] = skill_body_hash(new)
+        print(f"  [{'would update' if dry_run else 'updated'}] {rel}{note}")
+        changes += 1
+
+    if not dry_run:
+        record_skill_hashes(target_dir, hashes)
+    return changes
 
 
 def upgrade_verdict_schema(target_dir: Path, templates_dir: Path, dry_run: bool) -> int:
@@ -5658,12 +6059,14 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
     updated += upgrade_verdict_schema(target_dir, templates_dir, args.dry_run)
 
+    migrated = False
     if getattr(args, "migrate_to_skills", False):
         rc, changed = migrate_to_skills(target_dir, templates_dir, args.dry_run)
         if rc != 0:
             return rc
         updated += changed
         if changed:
+            migrated = True
             args.update_skills = True  # re-render lifecycle skills for the solo operating model
 
     if args.update_skills:
@@ -5690,20 +6093,14 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             if m:
                 ponytail = m.group(1)
 
+        rendered: dict[str, str] = {}
         for skill_name in list(CORE_PROJECT_SKILLS) + existing_domain:
-            src = templates_dir / "project-skills" / skill_name / "SKILL.md.tmpl"
-            dst = target_dir / ".agents" / "skills" / skill_name / "SKILL.md"
-            if args.dry_run:
-                print(f"  [would update] .agents/skills/{skill_name}/SKILL.md")
-            else:
-                content = src.read_text(encoding="utf-8")
-                content = content.replace("{{MAX_REVIEW_CYCLES}}", max_cycles).replace("{{PONYTAIL_ENABLED}}", ponytail)
-                for k, v in skill_repl.items():
-                    content = content.replace(k, v)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(content, encoding="utf-8", newline="\n")
-                print(f"  [updated] .agents/skills/{skill_name}/SKILL.md")
-            updated += 1
+            content = (templates_dir / "project-skills" / skill_name / "SKILL.md.tmpl").read_text(encoding="utf-8")
+            content = content.replace("{{MAX_REVIEW_CYCLES}}", max_cycles).replace("{{PONYTAIL_ENABLED}}", ponytail)
+            for k, v in skill_repl.items():
+                content = content.replace(k, v)
+            rendered[skill_name] = content
+        updated += refresh_skills(target_dir, rendered, migrated, args.dry_run)
 
         # Project-owned additions: created only when missing, never overwritten
         verify_dst = target_dir / ".agents" / "skills" / "verify" / "SKILL.md"
@@ -5858,12 +6255,21 @@ def run_project_suite(repo: Path) -> None:
         for rel in sorted(files.keys()):
             h.update(rel.encode())
             h.update((repo / rel).read_bytes())
+        if "claude" in adapters:
+            for name in source_skill_names(repo):
+                state = mirror_state(repo, name)
+                h.update(f"{name}:{state}".encode())
+                if state in ("link", "copy"):
+                    h.update((repo / ".claude" / "skills" / name / "SKILL.md").read_bytes())
         return h.hexdigest()
 
     before = adapter_hash()
     res = run_harness_sub(engine, ["sync", "--target", str(repo)])
     assert_true(res.returncode == 0, f"sync failed: {res.stderr}")
     assert_true(before == adapter_hash(), "sync is not idempotent")
+    if "claude" in adapters:
+        drift = skill_mirror_drift(repo)
+        assert_true(not drift, f"skill mirrors are out of date: {', '.join(drift)}")
     print("PASS: sync-adapters is idempotent")
 
     # 4. Antigravity PreToolUse payloads (Unix + Windows PowerShell + Git policy)
@@ -8140,6 +8546,383 @@ def run_no_debt_selftests(tmp_base: Path) -> None:
     print("PASS: rendered templates carry the fix-every-finding rule")
 
 
+def run_closing_selftests(tmp_base: Path) -> None:
+    """Lessons across upgrades, linked skill mirrors, eval with several runs and current model detection."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    def run(*sub_args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "HARNESS_MODEL"}
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), *sub_args], input=stdin, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+
+    proj = tmp_base / "closing"
+    if cmd_bootstrap(argparse.Namespace(
+        target=str(proj), project="closing", topology="solo", skills="backend-db", autonomy="balanced", max_cycles=3,
+        ponytail="true", adapters="antigravity,claude,codex", os="auto", force=False, branch_prefix=[],
+    )) != 0:
+        fail("bootstrap failed for the closing fixture")
+    skills = proj / ".agents" / "skills"
+    skill_p = skills / "backend-db" / "SKILL.md"
+    meta_p = proj / ".harness" / "harness.json"
+    updates = proj / SKILL_UPDATES_REL
+
+    def read(path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def upgrade(*extra: str) -> str:
+        res = run("upgrade", "--target", str(proj), "--update-skills", "--skip-smoke", *extra)
+        if res.returncode != 0:
+            fail(f"upgrade --update-skills failed: {res.stdout} {res.stderr}")
+        return res.stdout
+
+    def line_for(output: str, name: str) -> str:
+        return next((ln for ln in output.splitlines() if f".agents/skills/{name}/SKILL.md" in ln), "")
+
+    def recorded() -> dict[str, str]:
+        return load_harness_meta(proj).get("skills", {})
+
+    # 1. Lessons survive upgrade --update-skills
+    body, lessons = split_lessons(
+        "# T\r\n```md\n## Project lessons\n```\n## Project lessons\n- a\n### sub\n~~~\n# not a heading\n~~~\n## Next\ntail\n")
+    if lessons != "## Project lessons\n- a\n### sub\n~~~\n# not a heading\n~~~\n" or not body.endswith("## Next\ntail\n") \
+            or "```md\n## Project lessons\n```" not in body:
+        fail(f"split_lessons cut the wrong section: {lessons!r} / {body!r}")
+    if set(recorded()) != set(CORE_PROJECT_SKILLS) | {"backend-db"}:
+        fail(f"bootstrap must record the hashes of the CORE and DOMAIN skills it wrote: {sorted(recorded())}")
+
+    lesson = f"\n{LESSONS_HEADING}\n\n- Store prices in cents: decimals lose money.\n"
+    shipped = read(skill_p)
+    write(skill_p, shipped + lesson)
+    out = upgrade()
+    if read(skill_p) != shipped + lesson or "[unchanged]" not in line_for(out, "backend-db"):
+        fail(f"upgrade must keep a lesson and leave a current skill alone: {line_for(out, 'backend-db')!r}")
+
+    def as_written_by_an_older_harness(text: str) -> None:
+        write(skill_p, text + lesson)
+        meta = load_harness_meta(proj)
+        meta["skills"]["backend-db"] = skill_body_hash(text)
+        save_harness_meta(proj, meta)
+
+    as_written_by_an_older_harness("# Old runbook\n")
+    before = (read(skill_p), read(meta_p))
+    out = upgrade("--dry-run")
+    if "[would update]" not in line_for(out, "backend-db") or (read(skill_p), read(meta_p)) != before or updates.exists():
+        fail(f"--dry-run must say what it would do and write nothing: {out}")
+    out = upgrade()
+    if read(skill_p) != shipped.rstrip() + "\n" + lesson or "[updated]" not in line_for(out, "backend-db") or updates.exists():
+        fail(f"an unedited skill must be refreshed with its lessons at the end: {read(skill_p)!r}")
+
+    edited = shipped + "\nPROJECT_RULE: paginate.\n" + lesson
+    write(skill_p, edited)
+    out = upgrade("--dry-run")
+    if "[would keep]" not in line_for(out, "backend-db") or updates.exists():
+        fail(f"--dry-run must report an edited skill and write nothing: {out}")
+    out = upgrade()
+    new_p = updates / "backend-db.md"
+    if read(skill_p) != edited or "[kept]" not in line_for(out, "backend-db") or LESSONS_HEADING not in line_for(out, "backend-db") \
+            or "PROJECT_RULE" in read(new_p) or shipped.rstrip() not in read(new_p):
+        fail(f"an edited skill must be kept and the new version put aside: {out}")
+    if run_capture(["git", "-C", str(proj), "check-ignore", "-q", str(new_p)]).returncode != 0:
+        fail(".harness/scratch/ must be ignored by git")
+    if run("mark-reviewed", "--target", str(proj), "--model", "claude-opus-5").returncode != 0 or "backend-db" not in recorded():
+        fail("mark-reviewed must keep the skill hashes")
+
+    # A migration describes a new topology: always refresh, keeping a copy of what was edited
+    rendered = {"backend-db": shipped}
+    refresh_skills(proj, rendered, True, False)
+    previous = updates / "backend-db.previous.md"
+    if "PROJECT_RULE" in read(skill_p) or LESSONS_HEADING not in read(skill_p) or read(previous) != edited:
+        fail("a migration must refresh an edited skill and save the old file")
+
+    meta = load_harness_meta(proj)
+    del meta["skills"]
+    save_harness_meta(proj, meta)
+    older = "# Older runbook\nOLD_RULE\n" + lesson
+    write(skill_p, older)
+    out = upgrade()
+    second = updates / "backend-db.previous-2.md"
+    if "OLD_RULE" in read(skill_p) or "Store prices in cents" not in read(skill_p) or read(second) != older \
+            or read(previous) != edited or ".previous-2.md" not in line_for(out, "backend-db") or "backend-db" not in recorded():
+        fail(f"without a record the skill is refreshed, lessons kept and the old file saved: {out}")
+    print("PASS: project lessons survive upgrade --update-skills; edited skills are kept or saved")
+
+    legacy = tmp_base / "closing-legacy"
+    if cmd_bootstrap(argparse.Namespace(
+        target=str(legacy), project="closing-legacy", topology="6", skills="none", autonomy="balanced", max_cycles=3,
+        ponytail="true", adapters="claude", os="auto", force=False, branch_prefix=[],
+    )) != 0:
+        fail("bootstrap failed for the legacy fixture")
+    if migrate_to_skills(legacy, find_skill_root() / "templates", False)[0] != 0 \
+            or "backend-db" not in load_harness_meta(legacy).get("skills", {}):
+        fail("migrate_to_skills must record the skills it creates")
+
+    # 2. .claude/skills mirrors
+    mirrors = proj / ".claude" / "skills"
+    mirror = mirrors / "backend-db"
+
+    def sync(*extra: str) -> str:
+        res = run("sync", "--target", str(proj), *extra)
+        if res.returncode != 0:
+            fail(f"sync failed: {res.stderr}")
+        return res.stdout
+
+    def drift() -> str:
+        checks = json.loads(run("doctor", "--target", str(proj), "--json").stdout)["checks"]
+        check = next(c for c in checks if c["check"] == "adapter_drift")
+        return "" if check["status"] == "PASS" else check["detail"]
+
+    def set_policy(mode: str) -> None:
+        path = proj / ".harness" / "autonomy.json"
+        data = json.loads(read(path))
+        data["skills_mirror"] = mode
+        write(path, json.dumps(data, indent=2) + "\n")
+
+    if json.loads(read(proj / ".harness" / "autonomy.json")).get("skills_mirror") != "auto":
+        fail("autonomy.json must ship with skills_mirror: auto")
+    sync()
+    wanted = "copy" if is_windows() else "link"
+    if mirror_state(proj, "backend-db") != wanted or drift():
+        fail(f"sync must create a {wanted} mirror: {mirror_state(proj, 'backend-db')} {drift()}")
+
+    set_policy("copy")
+    sync()
+    if mirror_state(proj, "backend-db") != "copy" or not mirror_copy_is_current(proj, "backend-db") or drift() \
+            or not skill_p.is_file():
+        fail("skills_mirror: copy must replace links with copies and leave the source alone")
+    write(skills / "backend-db" / "references" / "note.md", "note\n")
+    if "stale copy" not in drift():
+        fail("a copy missing a supporting file is drift")
+    sync()
+    write(mirror / "SKILL.md", read(mirror / "SKILL.md") + "stale\n")
+    if "stale copy" not in drift():
+        fail("a copy whose SKILL.md differs is drift")
+
+    set_policy("something-else")
+    sync()
+    if mirror_state(proj, "backend-db") != wanted or drift():
+        fail("an unknown skills_mirror value behaves as auto, and copies become links")
+
+    remove_path(mirror)
+    write(mirror, skill_mirror_target("backend-db"))
+    if mirror_state(proj, "backend-db") != "placeholder" or "placeholder" not in drift():
+        fail("a link checked out as a text file is drift")
+    if '"skills_mirror": "copy"' not in sync() or mirror_state(proj, "backend-db") != wanted:
+        fail("sync must replace a placeholder and hint at skills_mirror: copy")
+    remove_path(mirror)
+    if "missing" not in drift():
+        fail("an absent mirror is drift")
+
+    write(mirrors / "mine" / "SKILL.md", "mine\n")
+    write(skills / "mine" / "SKILL.md", "---\nname: mine\ndescription: Use when testing.\n---\n")
+    write(skills / "gone" / "SKILL.md", "---\nname: gone\ndescription: Use when testing.\n---\n")
+    sync()
+    shutil.rmtree(skills / "gone")
+    sync()
+    if (mirrors / "gone").exists() or (mirrors / "gone").is_symlink():
+        fail("sync must prune the mirror of a removed skill, broken links included")
+    if read(mirrors / "mine" / "SKILL.md") != "mine\n":
+        fail("sync must never touch a user-authored folder")
+
+    sync("--os", "windows")
+    if mirror_state(proj, "backend-db") != ("link" if is_windows() and wanted == "link" else "copy") or drift():
+        fail("a Windows target gets copies")
+    real_symlink = os.symlink
+
+    def no_symlink(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("symlinks not permitted")
+
+    os.symlink = no_symlink  # type: ignore[assignment]
+    try:
+        remove_path(mirror)
+        sync_skill_mirrors(proj, True, "unix")
+    finally:
+        os.symlink = real_symlink
+    if mirror_state(proj, "backend-db") != "copy" or not mirror_copy_is_current(proj, "backend-db"):
+        fail("when a link cannot be created the skill is copied")
+    sync_skill_mirrors(proj, False, "auto")
+    if mirror_state(proj, "backend-db") != "absent" or not (mirrors / "mine").is_dir() or not skill_p.is_file():
+        fail("disabling the Claude adapter removes only the harness mirrors")
+
+    if not is_windows():
+        elsewhere = tmp_base / "closing-elsewhere"
+        write(elsewhere / "SKILL.md", "elsewhere\n")
+        os.symlink(elsewhere, mirror, target_is_directory=True)
+        sync()
+        if os.readlink(mirror) != str(elsewhere) or read(elsewhere / "SKILL.md") != "elsewhere\n":
+            fail("sync must not touch a link that points elsewhere")
+        remove_path(mirror)
+        shutil.rmtree(mirrors)
+        os.symlink("../.agents/skills", mirrors, target_is_directory=True)
+        sync()
+        if not mirrors.is_symlink() or not skill_p.is_file() or SKILL_MIRROR_MARKER in read(skill_p) or drift():
+            fail("a .claude/skills linked to .agents/skills needs nothing and loses nothing")
+        remove_path(mirrors)
+    shutil.rmtree(skills / "mine")
+    if (mirrors / "mine").is_dir():
+        shutil.rmtree(mirrors / "mine")
+    sync()
+    print("PASS: .claude/skills mirrors are relative links (copies on Windows) and only the harness's own are replaced")
+
+    # 3. eval with several runs per arm
+    for git_args in (("config", "user.name", "Test Runner"), ("config", "user.email", "test@example.com"),
+                     ("add", "-A"), ("commit", "-m", "chore: harness")):
+        run_capture(["git", "-C", str(proj), *git_args])
+    eval_dir = proj / EVALS_REL / "multi"
+    arms_base = proj.parent / f"{proj.name}.eval-multi"
+
+    def ev(*ev_args: str) -> subprocess.CompletedProcess[str]:
+        return run("eval", *ev_args, "--target", str(proj))
+
+    def worktrees() -> int:
+        return run_capture(["git", "-C", str(proj), "worktree", "list"]).stdout.strip().count("\n") + 1
+
+    for bad in ("0", "11"):
+        if ev("start", "--skill", "backend-db", "--id", "multi", "--runs", bad).returncode == 0:
+            fail(f"--runs {bad} must be rejected")
+
+    global add_eval_arm
+    real_add, calls = add_eval_arm, []
+
+    def failing_add(*arm_args: Any) -> None:
+        calls.append(arm_args)
+        real_add(*arm_args)
+        if len(calls) == 2:
+            raise ValueError("disk full")
+
+    add_eval_arm = failing_add
+    try:
+        rc = cmd_eval(argparse.Namespace(target=str(proj), action="start", skill="backend-db", id="multi", task="", runs=2))
+    finally:
+        add_eval_arm = real_add
+    if rc == 0 or arms_base.exists() or worktrees() != 1 or eval_dir.exists():
+        fail("a failed eval start must remove the worktrees it created")
+
+    res = ev("start", "--skill", "backend-db", "--id", "multi", "--runs", "2")
+    folders = ["with-1", "without-1", "with-2", "without-2"]
+    positions = [res.stdout.find(str(arms_base.resolve() / f)) for f in folders]
+    if res.returncode != 0 or -1 in positions or positions != sorted(positions) \
+            or "verdict-without-2.json" not in res.stdout or "session-with-1.json" not in res.stdout:
+        fail(f"eval start --runs 2 must print interleaved arms and evidence names: {res.stdout} {res.stderr}")
+    control = arms_base / "without-2"
+    for base in SKILL_DIRS_REL:
+        dropped = control / base / "backend-db"
+        if dropped.exists() or dropped.is_symlink() or not (arms_base / "with-2" / base / "backend-db" / "SKILL.md").is_file():
+            fail(f"only the control arm loses the skill ({base})")
+    if not skill_p.is_file():
+        fail("eval must never delete the project's own skill")
+    res = ev("score", "--id", "multi", "--fast")
+    if res.returncode != 0 or "`with-1`, `without-1`, `with-2`, `without-2`" not in res.stdout:
+        fail(f"runs that changed nothing are unfinished and named: {res.stdout} {res.stderr}")
+    for index, folder in enumerate(folders):
+        write(arms_base / folder / "feature.txt", "x\n" * (index + 1))
+    for n, (verdict, session) in enumerate((
+        ("APPROVE", {"type": "result", "duration_ms": 120000, "num_turns": 4, "total_cost_usd": 0.5}),
+        ("CHANGES_REQUESTED", [{"type": "system"}, {"type": "result", "duration_ms": 240000, "num_turns": 8}]),
+    ), 1):
+        write(eval_dir / f"verdict-with-{n}.json", json.dumps({"verdict": verdict, "cycle": 1, "findings": []}))
+        write(eval_dir / f"session-with-{n}.json", json.dumps(session))
+    res = ev("score", "--id", "multi", "--fast", "--verdict-with", str(eval_dir / "verdict-with-1.json"))
+    if res.returncode == 0 or "verdict-without-2.json" not in res.stderr:
+        fail("--verdict-with must be refused with several runs, naming the files to use")
+    res = ev("score", "--id", "multi", "--fast")
+    results = json.loads(read(eval_dir / "results.json"))
+    if res.returncode != 0 or results["runs"] != 2 or len(results["without"]["runs"]) != 2:
+        fail(f"eval score --runs 2 failed: {res.stdout} {res.stderr}")
+    for expected in ("| Lines added | 2 (1 to 3) | 3 (2 to 4) |", "| Review verdict | APPROVE 1, CHANGES_REQUESTED 1 | not provided |",
+                     "| Session minutes | 3 (2 to 4) | not provided |", "| Session turns | 6 (4 to 8) | not provided |",
+                     "| Session cost (USD) | 0.5 (0.5 to 0.5) (1 not provided) | not provided |",
+                     "| Deterministic verify | 2/2 pass | 2/2 pass |", "| without-2 |", "Repeat with `--runs 3`"):
+        if expected not in res.stdout:
+            fail(f"report is missing {expected!r}: {res.stdout}")
+
+    def arm(passed: int, blocking: list[int | None], runs: int = 3) -> dict[str, Any]:
+        return {"runs": [{"files_changed": 1, "verify_passed": i < passed,
+                          "review": None if b is None else {"P0": 0, "P1": b}} for i, b in enumerate(blocking[:runs])]}
+
+    for w, wo, expected in (
+        (arm(3, [0, 0, 0]), arm(1, [0, 0, 0]), "earning its place"),
+        (arm(1, [0, 0, 0]), arm(3, [0, 0, 0]), "holding the model back"),
+        (arm(3, [0, 0, 1]), arm(2, [2, 3, 2]), "fewer blocking findings, so the skill helps"),
+        (arm(3, [2, 3, 2]), arm(3, [0, 1, 0]), "not helping"),
+        (arm(3, [0, 1, 2]), arm(3, [2, 3, 3]), "No measurable difference"),
+        (arm(3, [0, 0, None]), arm(3, [2, 2, 2]), "No measurable difference"),
+    ):
+        reading = eval_reading({"runs": 3, "with": w, "without": wo})
+        if expected not in reading:
+            fail(f"expected {expected!r}, got {reading!r}")
+    if ev("clean", "--id", "multi", "--keep-report").returncode != 0 or arms_base.exists() or worktrees() != 1 \
+            or list(eval_dir.glob("session-*.json")) or not (eval_dir / "report.md").is_file():
+        fail("eval clean --keep-report must remove every arm and the session files")
+    write(proj / EVALS_REL / "old" / "eval.json", json.dumps({"id": "old", "arms": {"with": "a", "without": "b"}}))
+    old_meta = load_eval(proj, "old")[1]
+    if old_meta["runs"] != 1 or old_meta["arms"] != {"with": ["a"], "without": ["b"]}:
+        fail(f"an eval.json from before --runs must still load: {old_meta}")
+    shutil.rmtree(proj / EVALS_REL)
+    print("PASS: eval --runs builds interleaved arms, reports median and range, and cleans up")
+
+    # 4. Current model detection
+    for raw, bare in (("Claude-Opus-5[1m]", "claude-opus-5"), ("us.anthropic.claude-opus-5-20260101-v1:0", "claude-opus-5"),
+                      ("openrouter/openai/gpt-6", "gpt-6"), ("claude-opus-5@20260101", "claude-opus-5")):
+        if normalize_model_id(raw) != bare:
+            fail(f"normalize_model_id({raw!r}) = {normalize_model_id(raw)!r}, expected {bare!r}")
+    seen_p = proj / MODEL_SEEN_REL
+
+    def stop(model: Any, host: str = "claude") -> tuple[int, str]:
+        res = run("stop", "--host", host, stdin=json.dumps({"cwd": str(proj), "model": model}))
+        return res.returncode, res.stdout
+
+    def review() -> tuple[str, str]:
+        checks = json.loads(run("doctor", "--target", str(proj), "--json").stdout)["checks"]
+        check = next(c for c in checks if c["check"] == "harness_review")
+        return check["status"], check["detail"]
+
+    seen_p.unlink(missing_ok=True)
+    if "current model unknown" not in review()[1]:
+        fail(f"doctor must say the current model is unknown: {review()}")
+    plain = stop(None)
+    for bad in ("x" * 101, "bad model", 5):
+        if stop(bad) != plain or seen_p.exists():
+            fail(f"an unusable model value must be ignored: {bad!r}")
+    if stop("claude-sonnet-5-20260101") != plain or load_models_seen(proj)["claude"]["model"] != "claude-sonnet-5-20260101":
+        fail("the stop hook must record the model without changing its result")
+    status, detail = review()
+    if status != "WARN" or "the last claude session ran claude-sonnet-5-20260101" not in detail \
+            or "--model claude-opus-5,claude-sonnet-5-20260101" not in detail:
+        fail(f"a detected model change must warn: {status} {detail}")
+    write(seen_p, "{broken")
+    stop("gpt-6", "codex")
+    if review()[0] != "PASS":
+        fail(f"another vendor's session is not a model change: {review()}")
+    stop("claude-sonnet-5")
+    run("mark-reviewed", "--target", str(proj), "--model", "claude-opus-5,claude-sonnet-5")
+    stop("claude-sonnet-5[1m]")
+    if not seen_p.is_file() or review()[0] != "PASS":
+        fail(f"any of several reviewed ids is fine: {review()}")
+    res = run("mark-reviewed", "--target", str(proj))
+    if "detected" not in res.stdout or seen_p.exists() \
+            or load_harness_meta(proj)["reviewed_with_model"] != "claude-sonnet-5[1m]":
+        fail(f"mark-reviewed must use the detected model and drop the record: {res.stdout} {res.stderr}")
+    res = run("mark-reviewed", "--target", str(proj))
+    if "Warning" not in res.stderr or load_harness_meta(proj)["reviewed_with_model"] != "":
+        fail(f"mark-reviewed with no known model must warn: {res.stderr}")
+    print("PASS: the Stop hook records the model and doctor notices a change of the same vendor")
+
+    # 5. Context economy
+    if "## Context economy" not in read(skills / "task-execution" / "SKILL.md") \
+            or "Read-only search helpers are fine" not in read(proj / "AGENTS.md"):
+        fail("solo projects must allow read-only search helpers")
+    if "Before any edit, even a small one, read `.agents/skills/project-knowledge/SKILL.md`" not in read(proj / "AGENTS.md"):
+        fail("AGENTS.md must have project-knowledge read before any edit, or saved lessons are not applied")
+    print("PASS: context economy rules are in AGENTS.md and task-execution")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -8267,9 +9050,10 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     if ev("score", "--id", "selftest", "--fast", "--verdict-with", str(verdict_f)).returncode != 0:
                         raise AssertionError("eval score failed")
                     ev_results = json.loads((proj_dir / ".harness" / "evals" / "selftest" / "results.json").read_text(encoding="utf-8"))
-                    if ev_results["with"]["files_changed"] != 1 or ev_results["with"]["lines_added"] != 2 or ev_results["without"]["files_changed"] != 0:
+                    run_with, run_without = ev_results["with"]["runs"][0], ev_results["without"]["runs"][0]
+                    if run_with["files_changed"] != 1 or run_with["lines_added"] != 2 or run_without["files_changed"] != 0:
                         raise AssertionError(f"eval score miscounted changes: {ev_results}")
-                    if ev_results["with"]["review"]["P2"] != 1 or ev_results["without"]["review"] is not None:
+                    if run_with["review"]["P2"] != 1 or run_without["review"] is not None:
                         raise AssertionError("eval score misread review verdicts")
                     if "| Files changed | 1 | 0 |" not in (proj_dir / ".harness" / "evals" / "selftest" / "report.md").read_text(encoding="utf-8"):
                         raise AssertionError("eval report missing comparison table")
@@ -8325,8 +9109,9 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     if (proj_dir / ".claude" / "settings.json").is_file():
                         mirror_p = proj_dir / ".claude" / "skills" / "task-execution" / "SKILL.md"
                         mirror_txt = mirror_p.read_text(encoding="utf-8")
-                        if not mirror_txt.startswith("---\n") or SKILL_MIRROR_MARKER not in mirror_txt:
-                            raise AssertionError("claude skill mirror lost its frontmatter or marker")
+                        # A link reads as the source itself; only the copies (Windows) carry the marker
+                        if not mirror_txt.startswith("---\n") or (SKILL_MIRROR_MARKER in mirror_txt) != is_windows():
+                            raise AssertionError("claude skill mirror is neither a link nor a marked copy")
                         extra_src = proj_dir / ".agents" / "skills" / "selftest-extra"
                         (extra_src / "references").mkdir(parents=True)
                         (extra_src / "SKILL.md").write_text(
@@ -8352,7 +9137,7 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                         shutil.rmtree(own_dir)
                         if run_harness_sub(engine, ["sync", "--target", str(proj_dir)]).returncode != 0:
                             raise AssertionError("sync failed while pruning skill mirrors")
-                        if extra_dst.exists():
+                        if extra_dst.exists() or extra_dst.is_symlink():
                             raise AssertionError("sync left a stale skill mirror behind")
                         print("PASS: project skills are mirrored into .claude/skills for Claude Code")
 
@@ -8396,6 +9181,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
                     autonomy_p.write_text(autonomy_p.read_text(encoding="utf-8") + "\nCUSTOM_USER_AUTONOMY_MARKER\n", encoding="utf-8")
                     (proj_dir / "scripts" / "harness" / "verify.sh").write_text("# stale\n", encoding="utf-8")
                     skill_p.write_text("# stale skill\n", encoding="utf-8")
+                    # As an older harness would have left it; a project's own edit is kept instead
+                    record_skill_hashes(proj_dir, {"task-execution": skill_body_hash("# stale skill\n")})
 
                     if cmd_upgrade(argparse.Namespace(target=str(proj_dir), dry_run=True, update_skills=True, skip_smoke=False)) != 0:
                         raise AssertionError("upgrade --dry-run failed")
@@ -8460,6 +9247,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_review_binding_selftests(tmp_base)
             print("=== Self-test: findings fixed in the change that finds them (no technical debt) ===")
             run_no_debt_selftests(tmp_base)
+            print("=== Self-test: lessons across upgrades, skill mirrors, eval runs and model detection ===")
+            run_closing_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")
@@ -8626,6 +9415,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--skill", default="", help="Skill to remove in the control arm, or 'all'")
     p_eval.add_argument("--task", default="", help="Task id or short description (for the report)")
     p_eval.add_argument("--id", default="")
+    p_eval.add_argument("--runs", type=int, default=1, help="Runs per arm for eval start (1 to 10)")
     p_eval.add_argument("--fast", action="store_true", help="Score with verify --fast instead of --full")
     p_eval.add_argument("--verdict-with", dest="verdict_with", default="")
     p_eval.add_argument("--verdict-without", dest="verdict_without", default="")

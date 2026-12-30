@@ -21,6 +21,8 @@ Rules of thumb:
 - New expertise → add or improve a **skill**. A new agent is justified only by isolation needs (separate context or stricter permissions), never by domain.
 - Write boundaries come from each task's `scope_paths` in `.harness/TASKS.json` and the `PreToolUse` guard, not from per-role agents.
 - Parallelism → several sessions of the same agent in separate `git worktree`s on tasks with disjoint `scope_paths`.
+- Broad searches → a temporary built-in read-only search helper is fine: it answers in 15 lines or fewer with exact paths and lines, never edits, and the main agent reads the decisive files itself. It is not a role and no file defines it.
+- Two failed attempts at the same fix → stop patching, write down what is known, re-read the evidence, then change approach, use a stronger model tier or ask. Do not spend a stronger tier on routine search.
 
 ---
 
