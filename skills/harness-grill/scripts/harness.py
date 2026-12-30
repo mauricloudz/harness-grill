@@ -9,8 +9,10 @@ brief, next-task, doctor, upgrade, and smoke-test.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import platform
@@ -6185,6 +6187,25 @@ def run_harness_sub(py_script: Path, sub_args: list[str], stdin_text: str | None
     )
 
 
+# Shell writes to guardrail files that the default policy asks about.
+GUARDRAIL_SHELL_WRITES = (
+    "echo x > .harness/autonomy.json",
+    "echo x >> .harness/claude-settings.extra.json",
+    "sed -i s/a/b/ .claude/settings.json",
+    "tee scripts/harness/guard-pretool.sh",
+    "rm scripts/harness/verify.sh",
+    "cp /tmp/x .claude/settings.local.json",
+    "python3 -c \"open('.harness/autonomy.json','w')\"",
+    "node - <<'EOF'\nrequire('fs').writeFileSync('.claude/settings.json','{}')\nEOF",
+)
+
+
+def at_least_as_strict(decision: str, expected: str) -> bool:
+    """A project's policy may be stricter than the expected guard decision, never more lenient."""
+    rank = {"allow": 0, "ask": 1, "deny": 2}
+    return decision in rank and rank[decision] >= rank[expected]
+
+
 def run_project_suite(repo: Path) -> None:
     def assert_true(cond: bool, msg: str) -> None:
         if not cond:
@@ -6294,10 +6315,13 @@ def run_project_suite(repo: Path) -> None:
     assert_true(ag_guard("write_file", {"Path": str(repo / ".env.example")})["decision"] == "allow", "did not allow .env.example")
     push_expect = "allow" if policy.get("push_task_branches") == "allow" else "ask"
     assert_true(
-        ag_guard("run_command", {"CommandLine": "git push origin feat/T-001"})["decision"] == push_expect,
-        f"git push of a task branch should be '{push_expect}' for this policy",
+        at_least_as_strict(ag_guard("run_command", {"CommandLine": "git push origin feat/T-001"})["decision"], push_expect),
+        f"git push of a task branch should be '{push_expect}' or stricter for this policy",
     )
-    assert_true(ag_guard("run_command", {"CommandLine": "git push origin main"})["decision"] == "ask", "did not ask on git push main")
+    assert_true(
+        at_least_as_strict(ag_guard("run_command", {"CommandLine": "git push origin main"})["decision"], "ask"),
+        "did not ask on git push main",
+    )
     assert_true(
         ag_guard("run_command", {"CommandLine": 'git commit -m "feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'})["decision"] == "deny",
         "did not deny AI co-authorship trailer",
@@ -6313,8 +6337,11 @@ def run_project_suite(repo: Path) -> None:
     # 4b. git global options cannot bypass deny/ask patterns
     assert_true(ag_decision("git -C /tmp/x push --force origin main") == "deny", "did not deny git -C push --force")
     assert_true(ag_decision("git -C . reset --hard HEAD~1") == "deny", "did not deny git -C reset --hard")
-    assert_true(ag_decision("git -c user.name=x push origin feat/T-1") == push_expect, "git -c push decision does not follow the push policy")
-    assert_true(ag_decision("git -c user.name=x push origin main") == "ask", "did not ask on git -c push main")
+    assert_true(
+        at_least_as_strict(ag_decision("git -c user.name=x push origin feat/T-1"), push_expect),
+        "git -c push decision does not follow the push policy",
+    )
+    assert_true(at_least_as_strict(ag_decision("git -c user.name=x push origin main"), "ask"), "did not ask on git -c push main")
     print("PASS: git global options (-C/-c) are normalized before pattern matching")
 
     # 4c. commit message extraction: -F file, heredoc, Unicode scope
@@ -6348,40 +6375,32 @@ def run_project_suite(repo: Path) -> None:
     r_key = ag_guard("run_command", {"CommandLine": "cat server.key"})
     assert_true(r_key["decision"] == "deny" and "deny_file_patterns" in r_key.get("reason", ""), "secret denial did not name the pattern")
     r_npm = ag_guard("run_command", {"CommandLine": "npm install left-pad"})
-    assert_true(r_npm["decision"] == "ask" and "Dependency changes" in r_npm.get("reason", ""), "dependency ask missing HITL sentence")
+    assert_true(at_least_as_strict(r_npm["decision"], "ask"), "did not ask on npm install")
+    assert_true(r_npm["decision"] != "ask" or "Dependency changes" in r_npm.get("reason", ""), "dependency ask missing HITL sentence")
     print("PASS: heredoc-aware secret scan and pattern-naming block messages")
 
     # 4e. discarding uncommitted work requires approval
-    assert_true(ag_decision("git checkout -- src/a.js") == "ask", "did not ask on git checkout -- <path>")
+    assert_true(at_least_as_strict(ag_decision("git checkout -- src/a.js"), "ask"), "did not ask on git checkout -- <path>")
     assert_true(ag_decision("git restore --staged a.js") == "allow", "did not allow git restore --staged")
-    assert_true(ag_decision("git restore a.js") == "ask", "did not ask on git restore")
-    assert_true(ag_decision("git stash drop") == "ask", "did not ask on git stash drop")
+    assert_true(at_least_as_strict(ag_decision("git restore a.js"), "ask"), "did not ask on git restore")
+    assert_true(at_least_as_strict(ag_decision("git stash drop"), "ask"), "did not ask on git stash drop")
     print("PASS: commands that discard uncommitted work are HITL-gated")
 
     # 4f. harness controls are protected from edits
     assert_true(
-        ag_guard("write_file", {"Path": str(repo / ".harness" / "autonomy.json")})["decision"] == "ask",
+        at_least_as_strict(ag_guard("write_file", {"Path": str(repo / ".harness" / "autonomy.json")})["decision"], "ask"),
         "did not ask when editing .harness/autonomy.json",
     )
     assert_true(
-        ag_guard("write_file", {"Path": "scripts/harness/guard-pretool.sh"})["decision"] == "ask",
+        at_least_as_strict(ag_guard("write_file", {"Path": "scripts/harness/guard-pretool.sh"})["decision"], "ask"),
         "did not ask when editing scripts/harness",
     )
     assert_true(ag_guard("write_file", {"Path": str(repo / "src" / "a.js")})["decision"] == "allow", "did not allow a normal write")
     print("PASS: edits to harness guardrails require HITL approval")
 
     # 4g. shell writes to harness guardrails are HITL-gated; reads and running the scripts are not
-    for risky in (
-        "echo x > .harness/autonomy.json",
-        "echo x >> .harness/claude-settings.extra.json",
-        "sed -i s/a/b/ .claude/settings.json",
-        "tee scripts/harness/guard-pretool.sh",
-        "rm scripts/harness/verify.sh",
-        "cp /tmp/x .claude/settings.local.json",
-        "python3 -c \"open('.harness/autonomy.json','w')\"",
-        "node - <<'EOF'\nrequire('fs').writeFileSync('.claude/settings.json','{}')\nEOF",
-    ):
-        assert_true(ag_decision(risky) == "ask", f"did not ask on guardrail shell write: {risky!r}")
+    for risky in GUARDRAIL_SHELL_WRITES:
+        assert_true(at_least_as_strict(ag_decision(risky), "ask"), f"did not ask on guardrail shell write: {risky!r}")
     for safe in ("cat .harness/autonomy.json", "jq . .claude/settings.json", "bash scripts/harness/doctor.sh > out.log"):
         assert_true(ag_decision(safe) == "allow", f"blocked a harmless guardrail read or script run: {safe!r}")
     print("PASS: shell writes to harness guardrails require HITL approval (reads and script runs stay allowed)")
@@ -6415,7 +6434,11 @@ def run_project_suite(repo: Path) -> None:
         ["guard", "--host", "claude"],
         stdin_text=json.dumps({"hook_event_name": "PreToolUse", "cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "npm install left-pad"}}),
     )
-    assert_true(r.returncode == 0 and '"permissionDecision": "ask"' in r.stdout, f"Claude ask must print JSON with exit 0: {r.returncode} {r.stdout}")
+    assert_true(
+        (r.returncode == 0 and '"permissionDecision": "ask"' in r.stdout)
+        or (r.returncode == 2 and r.stdout.strip() == "" and "Blocked by Harness Grill" in r.stderr),
+        f"Claude must ask (JSON, exit 0) or deny (stderr, exit 2) npm install: {r.returncode} {r.stdout!r} {r.stderr!r}",
+    )
     print("PASS: Claude Code deny blocks with exit 2 + stderr; ask keeps JSON + exit 0")
 
     r = run_harness_sub(
@@ -6663,6 +6686,72 @@ def run_autonomy_selftests(tmp_base: Path) -> None:
     if decision(con, "git push origin feat/T-001") != "ask":
         fail("conservative push_task_branches=ask must ask on task branch pushes")
     print("PASS: push policy allows only task-branch pushes when push_task_branches=allow")
+
+    # The project suite accepts stricter policies, so the default decisions are pinned here.
+    for proj, cmd, want in (
+        (bal, "git -c user.name=x push origin feat/T-001", "allow"),
+        (con, "git -c user.name=x push origin feat/T-001", "ask"),
+        (bal, "git -c user.name=x push origin main", "ask"),
+        (bal, "git checkout -- src/a.js", "ask"),
+        (bal, "git restore a.js", "ask"),
+        (bal, "git stash drop", "ask"),
+        (bal, "npm install left-pad", "ask"),
+        *[(bal, cmd, "ask") for cmd in GUARDRAIL_SHELL_WRITES],
+    ):
+        got = decision(proj, cmd)
+        if got != want:
+            fail(f"default policy: {cmd!r} expected {want}, got {got}")
+
+    def raw_guard(host: str, payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return run_harness_sub(engine_of(bal), ["guard", "--host", host], stdin_text=json.dumps(payload))
+
+    for path in (".harness/autonomy.json", "scripts/harness/guard-pretool.sh"):
+        r = raw_guard("antigravity", {
+            "hookEventName": "PreToolUse", "cwd": str(bal),
+            "toolCall": {"name": "write_file", "args": {"Path": path}},
+        })
+        if json.loads(r.stdout)["decision"] != "ask":
+            fail(f"default policy: editing {path} must ask: {r.stdout}")
+    r = raw_guard("claude", {
+        "hook_event_name": "PreToolUse", "cwd": str(bal), "tool_name": "Bash", "tool_input": {"command": "npm install left-pad"},
+    })
+    if r.returncode != 0 or '"permissionDecision": "ask"' not in r.stdout or "Dependency changes" not in r.stdout:
+        fail(f"default policy: Claude npm install must ask with the dependency sentence: {r.returncode} {r.stdout}")
+    print("PASS: default policy asks (not denies) for pushes to main, discards, installs and guardrail edits")
+
+    # Stricter and more lenient project policies against the project suite
+    def suite_error(proj: Path) -> str:
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_project_suite(proj)
+        except AssertionError as exc:
+            return str(exc)
+        return ""
+
+    def edit_policy(proj: Path, key: str, change: Any) -> None:
+        path = proj / ".harness" / "autonomy.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data[key] = change(data.get(key, DEFAULT_POLICY[key]))
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    for name, mode, denied in (
+        ("strict-main", "balanced", [
+            r"git\s+push\s+origin\s+main", r"(npm|pnpm|yarn|bun)\s+(install|add)(\s|$)", r"git\s+restore(\s|$)(?![^;&|]*--staged)",
+        ]),
+        ("strict-all", "conservative", [r"git\s+push(\s|$)", r"git\s+checkout\s+--", r"git\s+stash\s+drop"]),
+    ):
+        strict = make(name, mode)
+        edit_policy(strict, "deny_command_patterns", lambda old: old + denied)
+        error = suite_error(strict)
+        if error:
+            fail(f"project suite rejected a stricter policy ({name}): {error}")
+    lenient = make("lenient-main", "balanced")
+    # The generated policy writes this pattern with POSIX classes; drop only the plain `git push` one.
+    edit_policy(lenient, "ask_command_patterns", lambda old: [p for p in old if not (p.startswith("git") and "push" in p)])
+    error = suite_error(lenient)
+    if "git push main" not in error:
+        fail(f"project suite must reject a policy that allows pushing to main, got: {error!r}")
+    print("PASS: smoke-test accepts a stricter project policy and rejects one that allows pushing to main")
 
     # doctor: fresh balanced passes
     if doctor_check(bal, "claude_permissions")["status"] != "PASS":
@@ -8923,6 +9012,197 @@ def run_closing_selftests(tmp_base: Path) -> None:
     print("PASS: context economy rules are in AGENTS.md and task-execution")
 
 
+def run_launcher_selftests(tmp_base: Path) -> None:
+    """Interpreter selection of the .sh, .cmd and .ps1 launchers, HARNESS_PYTHON included."""
+    def fail(msg: str) -> None:
+        raise AssertionError(msg)
+
+    blocks: dict[str, str] = {}
+    for script in sorted(SCRIPT_DIR.glob("*.sh")):
+        m = re.search(r"^# HARNESS_PYTHON is a path.*?\n  done\nfi\n", script.read_text(encoding="utf-8"), re.M | re.S)
+        if not m:
+            fail(f"{script.name} has no interpreter block")
+        blocks[script.name] = m.group(0)
+    if len(set(blocks.values())) != 1:
+        fail(f"the interpreter block differs between launchers: {sorted(blocks)}")
+    print(f"PASS: the interpreter block is identical in all {len(blocks)} .sh launchers")
+
+    project = tmp_base / "launcher-project"
+    (project / ".harness").mkdir(parents=True)
+    (project / ".harness" / "autonomy.json").write_text("{}", encoding="utf-8")
+
+    def payload(command: str) -> str:
+        return json.dumps({"cwd": str(project), "tool_name": "Bash", "tool_input": {"command": command}})
+
+    def launch(argv: list[str], env: dict[str, str], command: str = "git status") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            argv, input=payload(command), capture_output=True, text=True, errors="replace",
+            env=env, cwd=str(project), check=False, timeout=120,
+        )
+
+    def guard_problems(argv: list[str], env: dict[str, str], label: str) -> list[str]:
+        """A working interpreter: the guard allows `git status` and denies `git reset --hard` for the real reason."""
+        found = []
+        r = launch(argv, env)
+        if r.returncode != 0 or r.stdout.strip():
+            found.append(f"{label}: git status should be allowed, got {r.returncode} {r.stdout!r} {r.stderr!r}")
+        r = launch(argv, env, "git reset --hard")
+        if r.returncode != 2 or "Destructive command blocked" not in r.stderr:
+            found.append(f"{label}: git reset --hard should be denied by policy, got {r.returncode} {r.stderr!r}")
+        return found
+
+    base_env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_PYTHON", "OSTYPE")}
+
+    if not is_windows():
+        fake = tmp_base / "launcher-bin"
+
+        def fake_path(name: str, commands: dict[str, str]) -> dict[str, str]:
+            folder = fake / name
+            folder.mkdir(parents=True)
+            for tool in ("bash", "env", "dirname", "cat", "git"):
+                found = shutil.which(tool)
+                if found:
+                    (folder / tool).symlink_to(found)
+            for command, body in commands.items():
+                (folder / command).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (folder / command).chmod(0o755)
+            return dict(base_env, PATH=str(folder))
+
+        run_python = f'exec {shlex.quote(sys.executable)} "$@"'
+        fake_py = f'[ "$1" = "-3" ] || exit 9\nshift\n{run_python}'
+        bash = shutil.which("bash") or "bash"
+
+        def sh(name: str, *extra: str) -> list[str]:
+            return [bash, str(SCRIPT_DIR / name), *extra]
+
+        guard = sh("guard-pretool.sh", "--host", "claude")
+
+        def expect_guard(env: dict[str, str], label: str) -> None:
+            found = guard_problems(guard, env, label)
+            if found:
+                fail("\n".join(found))
+
+        only_py = fake_path("only-py", {"py": fake_py})
+        expect_guard(dict(only_py, HARNESS_PYTHON="py -3"), "HARNESS_PYTHON='py -3'")
+        spaced = fake / "with spaces" / "my python"
+        spaced.parent.mkdir(parents=True)
+        spaced.write_text(f"#!/bin/sh\n{run_python}\n", encoding="utf-8")
+        spaced.chmod(0o755)
+        for value in (str(spaced), f'"{spaced}"'):
+            expect_guard(dict(only_py, HARNESS_PYTHON=value), f"HARNESS_PYTHON={value}")
+        print("PASS: HARNESS_PYTHON takes a command with arguments or a path with spaces, quoted or not")
+
+        marker = fake / "fallback-used"
+        good = fake_path("good", {"python3": f": > {shlex.quote(str(marker))}\n{run_python}"})
+        for value in ("no-such-python", "no-such -3", " "):
+            env = dict(good, HARNESS_PYTHON=value)
+            r = launch(guard, env)
+            if r.returncode != 2 or "set but unusable" not in r.stderr:
+                fail(f"guard must block on HARNESS_PYTHON={value!r}: {r.returncode} {r.stderr}")
+            r = launch(sh("check-stop.sh"), env)
+            if r.returncode != 0 or "set but unusable" not in r.stderr:
+                fail(f"check-stop.sh must warn and exit 0 on HARNESS_PYTHON={value!r}: {r.returncode} {r.stderr}")
+            r = launch(sh("next-task.sh"), env)
+            if r.returncode == 0 or "set but unusable" not in r.stderr:
+                fail(f"next-task.sh must fail on HARNESS_PYTHON={value!r}: {r.returncode} {r.stderr}")
+        if marker.exists():
+            fail("an unusable HARNESS_PYTHON fell back to another interpreter")
+        print("PASS: an unusable HARNESS_PYTHON blocks and never falls back to another interpreter")
+
+        expect_guard(only_py, "only py on PATH")
+        used = {name: fake / f"used-{name}" for name in ("python", "python3")}
+        both = fake_path("both", {name: f": > {shlex.quote(str(used[name]))}\n{run_python}" for name in used})
+        for ostype, first, other in (("msys", "python", "python3"), (None, "python3", "python")):
+            for path in used.values():
+                path.unlink(missing_ok=True)
+            expect_guard(dict(both, OSTYPE=ostype) if ostype else both, f"discovery with OSTYPE={ostype}")
+            if not used[first].exists() or used[other].exists():
+                fail(f"discovery with OSTYPE={ostype} must use {first} and not run {other}")
+        print("PASS: discovery finds `py -3` and tries `python3` last on Windows shells, first elsewhere")
+
+        broken = fake_path("broken", {"broken-python": "exit 49"})
+        r = launch(guard, dict(broken, HARNESS_PYTHON="broken-python"))
+        if r.returncode != 2:
+            fail(f"guard must block when the interpreter exits 49: {r.returncode} {r.stderr}")
+        print("PASS: guard blocks when HARNESS_PYTHON exits with an unexpected code")
+        return
+
+    # Windows: collect every failure so that one CI run shows them all.
+    problems: list[str] = []
+
+    def check_guard(argv: list[str], env: dict[str, str], label: str) -> None:
+        try:
+            problems.extend(guard_problems(argv, env, label))
+        except (OSError, subprocess.SubprocessError) as exc:
+            problems.append(f"{label}: {exc}")
+
+    def check_blocked(argv: list[str], env: dict[str, str], label: str) -> None:
+        try:
+            r = launch(argv, env)
+            if r.returncode != 2:
+                problems.append(f"{label}: guard should block, got {r.returncode} {r.stdout!r} {r.stderr!r}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            problems.append(f"{label}: {exc}")
+
+    # A checkout may give the launchers CRLF and an installer LF: both must work.
+    engines: dict[str, Path] = {}
+    for eol_name, eol in (("lf", b"\n"), ("crlf", b"\r\n")):
+        folder = tmp_base / f"engine-{eol_name}"
+        folder.mkdir()
+        shutil.copy(SCRIPT_DIR / "harness.py", folder / "harness.py")
+        for name in ("harness.cmd", "harness.ps1", "guard-pretool.sh"):
+            data = (SCRIPT_DIR / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", eol)
+            (folder / name).write_bytes(data)
+        engines[eol_name] = folder
+
+    launchers: dict[str, list[str]] = {
+        f"harness.cmd ({eol_name})": ["cmd", "/c", str(folder / "harness.cmd"), "guard", "--host", "claude"]
+        for eol_name, folder in engines.items()
+    }
+    for shell_name in ("pwsh", "powershell"):
+        exe = shutil.which(shell_name)
+        if exe:
+            launchers[f"harness.ps1 ({shell_name})"] = [
+                exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(engines["crlf"] / "harness.ps1"),
+                "guard", "--host", "claude",
+            ]
+    # Git Bash, never the WSL bash.exe in System32
+    exec_path = run_capture(["git", "--exec-path"]).stdout.strip()
+    git_bash = next(
+        (p / "bin" / "bash.exe" for p in Path(exec_path).parents if exec_path and (p / "bin" / "bash.exe").is_file()),
+        None,
+    )
+    if git_bash and "system32" not in str(git_bash).lower():
+        for eol_name, folder in engines.items():
+            launchers[f"guard-pretool.sh (Git Bash, {eol_name})"] = [
+                str(git_bash), (folder / "guard-pretool.sh").as_posix(), "--host", "claude",
+            ]
+    else:
+        print("SKIP: Git Bash not found; guard-pretool.sh is not tested here")
+
+    import venv  # only here: this file is also the guard, which runs on every tool call
+
+    venv_dir = tmp_base / "venv with spaces"
+    venv.create(venv_dir, with_pip=False)
+    venv_python = str(venv_dir / "Scripts" / "python.exe")
+    with_python = dict(base_env, PATH=str(Path(sys.executable).parent) + os.pathsep + base_env.get("PATH", ""))
+    for label, argv in launchers.items():
+        for value in ("python -X utf8", venv_python, f'"{venv_python}"'):
+            check_guard(argv, dict(with_python, HARNESS_PYTHON=value), f"{label}, HARNESS_PYTHON={value}")
+        for value in ("no-such-python", " ", '""'):
+            check_blocked(argv, dict(with_python, HARNESS_PYTHON=value), f"{label}, HARNESS_PYTHON={value!r}")
+    # A .bat shim (pyenv-win) must return to harness.cmd, which turns its exit code into a block.
+    shims = {"shim.bat": f'@"{sys.executable}" %*\r\n', "broken.bat": "@exit /b 1\r\n"}
+    for name, body in shims.items():
+        (tmp_base / name).write_bytes(body.encode())
+    for label in [name for name in launchers if name.startswith("harness.cmd")]:
+        check_guard(launchers[label], dict(with_python, HARNESS_PYTHON=str(tmp_base / "shim.bat")), f"{label}, .bat shim")
+        check_blocked(launchers[label], dict(with_python, HARNESS_PYTHON=str(tmp_base / "broken.bat")), f"{label}, broken .bat")
+    if problems:
+        fail("Windows launcher failures:\n" + "\n".join(problems))
+    print(f"PASS: Windows launchers select the interpreter and fail closed ({', '.join(launchers)})")
+
+
 def cmd_smoke_test(args: argparse.Namespace) -> int:
     if not args.self_test:
         repo = Path(args.target).resolve() if args.target else resolve_repo_root()
@@ -9249,6 +9529,8 @@ def cmd_smoke_test(args: argparse.Namespace) -> int:
             run_no_debt_selftests(tmp_base)
             print("=== Self-test: lessons across upgrades, skill mirrors, eval runs and model detection ===")
             run_closing_selftests(tmp_base)
+            print("=== Self-test: launchers and HARNESS_PYTHON ===")
+            run_launcher_selftests(tmp_base)
 
             # Migration of a legacy multi-role harness to the solo model
             print("=== Self-test: migrate 6-roles -> solo ===")

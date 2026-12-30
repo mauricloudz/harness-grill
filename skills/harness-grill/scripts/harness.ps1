@@ -15,6 +15,17 @@ function Test-HarnessPython {
   }
 }
 
+# HARNESS_PYTHON is a path (spaces allowed) or a command with arguments ("py -3").
+function Split-HarnessOverride {
+  $v = $env:HARNESS_PYTHON.Replace('"', '').Trim()
+  if (-not $v) { return }
+  $isFile = $false
+  # Test-Path throws on illegal characters in Windows PowerShell 5.1
+  try { $isFile = Test-Path -LiteralPath $v -PathType Leaf } catch { $isFile = $false }
+  if ($isFile) { return $v }
+  return ($v -split '\s+')
+}
+
 function Exit-Harness {
   param([int]$Code, [bool]$IsGuard)
   # The guard must only ever exit 0 (allow) or 2 (block): any other code is a
@@ -35,7 +46,11 @@ function Invoke-HarnessPython {
   $prefix = @()
 
   if ($env:HARNESS_PYTHON) {
-    $exe = $env:HARNESS_PYTHON
+    $parts = @(Split-HarnessOverride)
+    if ($parts.Count -gt 0) {
+      $exe = $parts[0]
+      $prefix = @($parts | Select-Object -Skip 1)
+    }
   } elseif (Test-HarnessPython -Exe "py" -Prefix @("-3")) {
     $exe = "py"; $prefix = @("-3")
   } elseif (Test-HarnessPython -Exe "python" -Prefix @()) {
@@ -65,4 +80,14 @@ function Invoke-HarnessPython {
   Exit-Harness -Code $code -IsGuard $isGuard
 }
 
-Invoke-HarnessPython -ForwardArgs $args
+try {
+  Invoke-HarnessPython -ForwardArgs $args
+} catch {
+  # An unexpected error would end with exit 1, which a host treats as non-blocking.
+  if ($args.Count -gt 0 -and $args[0] -eq "guard") {
+    [Console]::Error.WriteLine("Blocked: the Harness Grill launcher failed; failing closed. $($_.Exception.Message)")
+    Write-Output "Blocked by Harness Grill: launcher failed; failing closed."
+    exit 2
+  }
+  throw
+}

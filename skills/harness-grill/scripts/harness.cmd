@@ -3,36 +3,51 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 set "PY_SCRIPT=%SCRIPT_DIR%harness.py"
 set "HG_GUARD="
+set "HG_CALL="
 if /i "%~1"=="guard" set "HG_GUARD=1"
+rem Without `call`, a .bat interpreter shim ends this script and skips :finish. Only the guard needs it: `call`
+rem parses the arguments twice, which changes a percent sign or a caret.
+if defined HG_GUARD set "HG_CALL=call"
 
-rem HARNESS_PYTHON overrides interpreter discovery and is used without probing.
+rem HARNESS_PYTHON is a path (spaces allowed) or a command with arguments ("py -3"); it is used without probing.
 if defined HARNESS_PYTHON goto :use_override
 
 where py >nul 2>&1
 if errorlevel 1 goto :try_python
-py -3 -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
+call py -3 -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
 if errorlevel 1 goto :try_python
-py -3 "%PY_SCRIPT%" %*
+%HG_CALL% py -3 "%PY_SCRIPT%" %*
 goto :finish
 
 :try_python
 where python >nul 2>&1
 if errorlevel 1 goto :try_python3
-python -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
+call python -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
 if errorlevel 1 goto :try_python3
-python "%PY_SCRIPT%" %*
+%HG_CALL% python "%PY_SCRIPT%" %*
 goto :finish
 
 :try_python3
 where python3 >nul 2>&1
 if errorlevel 1 goto :no_python
-python3 -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
+call python3 -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
 if errorlevel 1 goto :no_python
-python3 "%PY_SCRIPT%" %*
+%HG_CALL% python3 "%PY_SCRIPT%" %*
 goto :finish
 
 :use_override
-"%HARNESS_PYTHON%" "%PY_SCRIPT%" %*
+rem Quotes are dropped first: a quoted value inside `if exist "..."` is a syntax error that aborts the batch.
+set "HG_PY=%HARNESS_PYTHON:"=%"
+rem A blank value must not run: an empty command would open harness.py through its file association.
+set "HG_EXE="
+for /f "tokens=1" %%A in ("%HG_PY%") do set "HG_EXE=%%A"
+if not defined HG_EXE goto :no_python
+if exist "%HG_PY%" goto :run_override_file
+%HG_CALL% %HG_PY% "%PY_SCRIPT%" %*
+goto :finish
+
+:run_override_file
+%HG_CALL% "%HG_PY%" "%PY_SCRIPT%" %*
 goto :finish
 
 :no_python
