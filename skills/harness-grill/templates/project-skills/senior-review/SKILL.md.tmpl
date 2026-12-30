@@ -34,10 +34,11 @@ Review context: <owner decisions made during the task, and what the diff does no
 
 Rules for this review:
 - Read code and evidence only. Leave building, starting the app, browsers and test benches to verify.sh, CI and the implementer. You may run one focused existing test to confirm a finding. Missing evidence for an acceptance criterion is a finding.
-- Report every P0 and P1 you find within the time limit; do not stop at the first one.
-- Check the clock between passes. At the deadline, return the verdict with what you have: mark unfinished passes not_checked and say in the summary what is missing. With a P0 or P1 the verdict is CHANGES_REQUESTED, otherwise BLOCKED.
+- Report everything you find within the time limit; do not stop at the first finding. P2 is a smaller defect with a concrete consequence; preferences of style or naming are not findings. A TODO, a stub or a known shortcut added by the diff is a finding.
+- Every finding is fixed in this change. Add "external" (kind: person, provider, device or date; owner; close_when) to a P2 only when it depends on something outside the work. Lack of time does not count.
+- Check the clock between passes. At the deadline, return the verdict with what you have: mark unfinished passes not_checked and say in the summary what is missing. With a finding to fix the verdict is CHANGES_REQUESTED, otherwise BLOCKED.
 - From cycle 2: review the diff since the previous commit, whether each earlier finding is solved, and the code that depends on what changed. Report anything else only if it is P0 or P1.
-- Leave out observations outside the scope, except a P0.
+- Something wrong that was already there before this change and is outside its scope is not a finding: add one line to "summary" starting with "Outside this change:". Do not go looking for it. A P0 (from cycle 2, also a P1) is still reported as a finding.
 - Put the commit you read in the "commit" field.
 ```
 
@@ -54,8 +55,9 @@ The default time limit is 15 minutes for the first cycle and 10 for a re-review,
 Run `bash scripts/harness/validate-verdict.sh --append-debt --commit <sha>` with the SHA you sent (raw JSON or a fenced ` ```json ` block on stdin; schema in `.harness/contracts/review-verdict.schema.json`).
 
 - Exit `0`: apply the verdict.
-  - `APPROVE`: proceed to merge. `--append-debt` logs the `P2` findings into `.harness/TECH_DEBT.md` once. More than five `P2` findings print a warning: ask the reviewer to keep the five that matter.
-  - `CHANGES_REQUESTED`: send the `P0`/`P1` items back to the builder and increment the cycle counter.
-- Exit `1`: invalid schema, broken invariant (an `APPROVE` with `P0`/`P1`, a `fail` or a `not_checked` check) or a commit that does not match. Reject the verdict and ask again.
+  - `APPROVE`: proceed to merge. `--append-debt` records only the external items in `.harness/TECH_DEBT.md`, once. Tell the owner about each one.
+  - `CHANGES_REQUESTED`: fix every finding, `P2` included, then re-review the diff and increment the cycle counter. If only `P2` findings were found, the re-review is short because it covers only that diff.
+  - `Outside this change:` lines in `summary`: propose them to the owner as tasks for `.harness/TASKS.json`; do not log them as debt.
+- Exit `1`: invalid schema, broken invariant (an `APPROVE` with `P0`/`P1`, a `P2` without `external`, a `fail` or a `not_checked` check) or a commit that does not match. Reject the verdict and ask again. If the only problem is an `APPROVE` with a `P2` to fix, do not repeat the review: handle it as `CHANGES_REQUESTED`.
 - Exit `3`: `BLOCKED` or `cycle >= {{MAX_REVIEW_CYCLES}}`. Halt and escalate to the human (per **Asking the Human** in `AGENTS.md`).
 - Exit `4`: code changed after the approved commit. Re-review only the diff since that commit.

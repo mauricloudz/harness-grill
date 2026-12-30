@@ -18,7 +18,7 @@ Read [references/topologies.md](./topologies.md) and [references/review-protocol
    - Name the stack detected in Phase 1 and ask whether to look for community skills for it (e.g. "I detected Next.js + Supabase: search for skills for this stack?"): search and shortlist *(Recommended — place first)* vs skip.
    - For every candidate, follow [references/skill-vetting.md](./skill-vetting.md): inspect **before** installing, get the user's decision per skill, adapt it to the project, and pin it with `skill-lock`. Never install a third-party skill that was not vetted.
 3. **Review policy (`P0/P1/P2`) & escalation limit:**
-   - `P0` (critical security/data-loss/broken build) and `P1` (functional bug/spec violation/severe bloat) block merge; `P2` logs to `.harness/TECH_DEBT.md`.
+   - `P0` (critical security/data-loss/broken build) and `P1` (functional bug/spec violation/severe bloat) block merge. Every finding, `P2` included, is fixed before merging; only a `P2` waiting on something external goes to `.harness/TECH_DEBT.md`.
    - Max Builder ↔ Senior Reviewer cycles before escalating to human: `3` *(Recommended — place first)*, `2`, or `4`.
 4. **Git workflow & commit conventions:**
    - Branching: `feat/T-XXX` branches *(Recommended for sequential tasks — place first)* vs `git worktree` per parallel task.
