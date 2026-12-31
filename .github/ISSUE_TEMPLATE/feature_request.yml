@@ -1,5 +1,5 @@
 name: Feature Request
-description: Propose a new adapter, role preset, sensor, or grill improvement
+description: Propose a new adapter, project skill, sensor, or grill improvement
 title: "feat: "
 labels: ["enhancement"]
 body:

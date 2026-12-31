@@ -46,6 +46,16 @@ Luego abre tu proyecto en **Antigravity**, **Claude Code** o **Codex** y pide:
 
 La entrevista se adapta automáticamente al idioma en que escribas y avanza **una pregunta a la vez** con opciones de selección múltiple y **`(Recommended)` primero**—usando el selector interactivo nativo de cada CLI (`ask_question` en Antigravity, `AskUserQuestion` en Claude Code, o lista numerada con opción abierta en Codex y CLIs sin widget nativo) tanto en el diseño inicial como en las compuertas HITL del proyecto.
 
+### Actualizar
+
+`upgrade` instala los scripts de la copia que lo ejecuta, así que una copia vieja trae de vuelta scripts viejos. Actualiza primero la skill:
+
+```bash
+npx skills update harness-grill
+```
+
+Después pide a tu agente: *"usa la skill `harness-grill` para actualizar el arnés de este proyecto"*, o ejecuta tú `upgrade-harness.sh` (ver [Uso Directo por CLI](#uso-directo-por-cli-macos-linux-y-windows)). Una copia hecha a mano se reemplaza a mano.
+
 ---
 
 ## Las 3 Fases de Harness Grill
@@ -74,7 +84,7 @@ Edita solo la fuente única y las skills en `.agents/skills/`; después ejecuta 
 
 | Comando (`scripts/harness/`) | Qué hace |
 | :--- | :--- |
-| `doctor.sh [--model <id>]` | Informe de salud: archivos de la fuente única, adaptadores desincronizados y revisor en solo lectura. Incluye `instruction_budget` (palabras siempre cargadas frente al límite de `.harness/autonomy.json`, 800 por defecto), `third_party_skills` (las skills fijadas siguen igual que cuando se revisaron), `harness_review` (cambió el modelo, detectado desde el hook Stop en Claude Code y Codex, o pasaron más de 180 días desde la última revisión), `claude_permissions` (reglas allow demasiado amplias como `Bash(*)` o `Bash(git push *)`, y cualquier regla `Write(...)`), `instruction_style` (reglas en mayúsculas enfáticas como `IMPORTANT` o `MUST` fuera de bloques de código) y `runtime_scripts` (falta un wrapper del runtime como `next-task.sh`; ejecuta `upgrade`), además de `context_size` (ver `brief.sh`) y `untracked_caches` (cachés de CLI y salidas de pruebas que aún no están en `.gitignore`) |
+| `doctor.sh [--strict] [--model <id>]` | Informe de salud (`--strict` también falla con advertencias): archivos de la fuente única, adaptadores desincronizados y revisor en solo lectura. Incluye `instruction_budget` (palabras siempre cargadas frente al límite de `.harness/autonomy.json`, 800 por defecto), `third_party_skills` (las skills fijadas siguen igual que cuando se revisaron), `harness_review` (cambió el modelo, detectado desde el hook Stop en Claude Code y Codex, o pasaron más de 180 días desde la última revisión), `claude_permissions` (reglas allow demasiado amplias como `Bash(*)` o `Bash(git push *)`, y cualquier regla `Write(...)`), `instruction_style` (reglas en mayúsculas enfáticas como `IMPORTANT` o `MUST` fuera de bloques de código) y `runtime_scripts` (falta un wrapper del runtime como `next-task.sh`; ejecuta `upgrade`), además de `context_size` (ver `brief.sh`) y `untracked_caches` (cachés de CLI y salidas de pruebas que aún no están en `.gitignore`) |
 | `brief.sh [--target <dir>] [--json]` | Solo lectura. Una pantalla para empezar la sesión: rama, último commit, rutas modificadas, política, el siguiente paquete de tareas, el recuento de deuda abierta y el inicio de `PROGRESS.md`. El mapa de archivos `.harness/INDEX.md` se lee solo cuando hace falta, y el chequeo `context_size` de `doctor` avisa cuando `PROGRESS.md` o `INDEX.md` superan `progress_max_lines` (45) o `index_max_lines` (120) |
 | `next-task.sh [--json] [--owner <rol>]` | Solo lectura. Devuelve el siguiente paquete de tareas: sus tareas, la rama sugerida (`branch`), `stack_on` (la rama sobre la que apilar cuando una dependencia sigue en `review`) y si alguna tarea requiere aprobación humana (HITL). `--owner` limita a un `owner_role`. Si nada es elegible, explica por qué; falla con un `TASKS.json` mal formado, una dependencia desconocida o un ciclo |
 | `validate-verdict.sh [--append-debt] [--commit <sha>]` | Valida el veredicto JSON del revisor; rechaza un `APPROVE` con un `P2` sin corregir. Con `--commit` (o `commit` en el veredicto), un `APPROVE` termina con código 4 cuando el código cambió después de ese commit. Con `--append-debt`, un `APPROVE` válido registra una sola vez los pendientes que dependen de algo externo bajo `## From reviews` en `.harness/TECH_DEBT.md` |

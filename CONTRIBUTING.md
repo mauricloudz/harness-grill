@@ -19,6 +19,8 @@ Thanks for helping make **Harness Grill** sharper, simpler, and more reliable ac
   - `ci: validate sitemap urls on pull requests`
 - Write commits and PR descriptions in your own voice. **Do not include automated agent co-authorship trailers** (`Co-Authored-By:` for AI tools) in commits or pull requests.
 
+- Add user-facing changes to `CHANGELOG.md` under `## [Unreleased]`, and update `README.md` and `README.es.md` together.
+
 ## Local Validation
 
 Run the full self-test suite before opening a PR:
@@ -27,3 +29,10 @@ Run the full self-test suite before opening a PR:
 for f in skills/harness-grill/scripts/*.sh; do bash -n "$f"; done
 bash skills/harness-grill/scripts/smoke-test.sh --self-test
 ```
+
+```powershell
+# Windows (PowerShell / CMD)
+.\skills\harness-grill\scripts\harness.ps1 smoke-test --self-test
+```
+
+CI runs the suite on Linux, macOS, and Windows for every pull request.

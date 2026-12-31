@@ -51,6 +51,16 @@ Then open your project in **Antigravity**, **Claude Code**, or **Codex** and run
 
 The skill automatically conducts the interview in **your language** (English, Spanish, etc.), asking **one focused question at a time** with multiple-choice options and **`(Recommended)` first**—using native interactive selectors (`ask_question` in Antigravity, `AskUserQuestion` in Claude Code, or a clear numbered list with an open option in Codex/other CLIs) both during setup and at runtime HITL gates.
 
+### Updating
+
+`upgrade` installs the scripts of the copy that runs it, so an old copy brings old scripts back. Update the skill first:
+
+```bash
+npx skills update harness-grill
+```
+
+Then ask your agent to *"use the `harness-grill` skill to upgrade this project's harness"*, or run `upgrade-harness.sh` yourself (see [Standalone CLI Usage](#standalone-cli-usage-macos-linux--windows)). A copy you made by hand has to be replaced by hand.
+
 ---
 
 ## How the 3-Phase Grill Works
@@ -109,7 +119,7 @@ The generated project ships commands to keep instructions lean and skills trustw
 
 | Command (`scripts/harness/`) | What it does |
 | :--- | :--- |
-| `doctor.sh [--model <id>]` | Health report: SSOT files, adapter drift, reviewer read-only invariant, plus `instruction_budget` (always-loaded words vs. the limit in `.harness/autonomy.json`, default 800), `third_party_skills` (locked skills still match what was vetted), `harness_review` (model changed, detected from the Stop hook in Claude Code and Codex, or last review older than 180 days), `claude_permissions` (over-broad allow rules such as `Bash(*)` or `Bash(git push *)`, and any `Write(...)` rule), `instruction_style` (shouted rules like `IMPORTANT` or `MUST` outside code), `runtime_scripts` (a runtime wrapper such as `next-task.sh` is missing; run `upgrade`), `context_size` (see `brief.sh`) and `untracked_caches` (CLI caches and test output not yet in `.gitignore`) |
+| `doctor.sh [--strict] [--model <id>]` | Health report (`--strict` also fails on warnings): SSOT files, adapter drift, reviewer read-only invariant, plus `instruction_budget` (always-loaded words vs. the limit in `.harness/autonomy.json`, default 800), `third_party_skills` (locked skills still match what was vetted), `harness_review` (model changed, detected from the Stop hook in Claude Code and Codex, or last review older than 180 days), `claude_permissions` (over-broad allow rules such as `Bash(*)` or `Bash(git push *)`, and any `Write(...)` rule), `instruction_style` (shouted rules like `IMPORTANT` or `MUST` outside code), `runtime_scripts` (a runtime wrapper such as `next-task.sh` is missing; run `upgrade`), `context_size` (see `brief.sh`) and `untracked_caches` (CLI caches and test output not yet in `.gitignore`) |
 | `brief.sh [--target <dir>] [--json]` | Read-only. One screen to start a session: branch, last commit, dirty paths, policy, the next task package, a count of open debt and the top of `PROGRESS.md`. The file map `.harness/INDEX.md` is read only when needed, and `doctor` check `context_size` warns when `PROGRESS.md` or `INDEX.md` outgrows `progress_max_lines` (45) or `index_max_lines` (120) |
 | `next-task.sh [--json] [--owner <role>]` | Read-only. Returns the next task package to work on: its tasks, the suggested `branch`, `stack_on` (the branch to build on when a dependency is still in `review`), and whether a task needs human approval (HITL). `--owner` limits it to one `owner_role`. If nothing is eligible it says why; it fails on a malformed `TASKS.json`, an unknown dependency or a cycle |
 | `validate-verdict.sh [--append-debt] [--commit <sha>]` | Validates the reviewer's JSON verdict; an `APPROVE` with a `P2` still to fix is rejected. With `--commit` (or `commit` in the verdict), an `APPROVE` exits 4 when code changed after that commit. With `--append-debt`, a valid `APPROVE` records its items waiting on something external once under `## From reviews` in `.harness/TECH_DEBT.md` |

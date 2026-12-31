@@ -18,14 +18,24 @@ body:
         - Google Antigravity
         - Claude Code
         - OpenAI Codex
+        - Cursor
+        - Gemini CLI
         - Standalone scripts / CI
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Harness Grill version
+      description: Release tag or commit of the copy you installed or last upgraded with.
+      placeholder: e.g. v0.5.1
     validations:
       required: true
   - type: input
     id: os
     attributes:
       label: OS & Shell
-      placeholder: e.g. macOS 15 (zsh) / Ubuntu 24.04 (bash)
+      placeholder: e.g. macOS (zsh) / Ubuntu 24.04 (bash) / Windows 11 (Git Bash, PowerShell or CMD)
     validations:
       required: true
   - type: textarea

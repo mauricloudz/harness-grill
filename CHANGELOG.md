@@ -4,6 +4,10 @@ All notable changes to **Harness Grill** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Upgrade instructions:** both READMEs and `SKILL.md` say to update the installed skill before running `upgrade`, which installs the scripts of the copy that runs it, and `SKILL.md` covers `--update-skills`.
+- **`SECURITY.md`:** covers the Python engine and the Windows launchers, and states that the `Stop` hook does not fail closed.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

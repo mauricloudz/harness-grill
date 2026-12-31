@@ -49,12 +49,15 @@ Supporting references, loaded only when a phase points to them:
 When the user switches to a new model generation, or `doctor` reports `harness_review` or `instruction_budget`, follow [references/harness-diet.md](./references/harness-diet.md).
 
 ## Upgrading an Existing Harness (Non-Destructive)
-When a target repository already contains `.harness/` and only needs updated runtime scripts (`guard-pretool.sh`, `verify.sh`, `check-stop.sh`, `sync-adapters.sh`, `validate-verdict.sh`, `next-task.sh`, `brief.sh`, `smoke-test.sh`) without overwriting specs, tasks, or autonomy rules:
+
+When a target repository already contains `.harness/`, `upgrade` refreshes `scripts/harness/` and the generated adapters without overwriting specs, tasks, or autonomy rules. It installs the scripts of the copy that runs it, so first offer to update this skill (`npx skills update harness-grill`). Preview, then apply:
 
 ```bash
 bash "<SKILL_DIR>/scripts/upgrade-harness.sh" --target "<TARGET_REPO_DIR>" --dry-run
 bash "<SKILL_DIR>/scripts/upgrade-harness.sh" --target "<TARGET_REPO_DIR>"
 ```
+
+Add `--update-skills` to refresh `.agents/skills/` too. It keeps the lessons under `## Project lessons` and leaves the new version of an edited skill in `.harness/scratch/skill-updates/` for you to merge.
 
 To convert a legacy `3`/`4`/`6` role harness to the default one-agent model (specialist roles become skills, role files move to `.harness/roles/legacy/`, nothing is deleted), preview and then apply:
 

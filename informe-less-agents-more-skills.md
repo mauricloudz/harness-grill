@@ -3,6 +3,8 @@
 **Fecha:** 2026-12-15 · **Versión analizada:** v0.2.1 (`main` @ `ffb271d`)
 **Fuente:** *Anthropic's Engineers Stopped Building AI Agents (Here's What They Build Instead)*, Jay E / RoboNuggets, 16:34, publicado el 2026-11-23 — https://www.youtube.com/watch?v=IMSYKloMFrE
 
+> **Estado (2026-12-30):** documento histórico. Las seis fases se publicaron en la v0.3.0; lo que vino después está en [CHANGELOG.md](./CHANGELOG.md).
+
 > **Cómo se analizó el video:** se trabajó solo con el audio. Los minutos 00:00–06:45 se transcribieron en local con WhisperX, en inglés. Los minutos 06:35–16:34 se leyeron de la traducción automática de los subtítulos de YouTube. No se extrajeron fotogramas, así que cualquier gráfico del video se describe según lo que dice el narrador.
 
 ---
@@ -291,4 +293,4 @@ Pendiente de fases posteriores: la landing (`docs/index.html`) sigue describiend
 - **Documentación:** la landing (`docs/index.html`) describe ahora el modelo de un agente con skills; los dos README llevan el mensaje "un agente, muchas skills y un revisor independiente" y el comando de migración.
 - **CHANGELOG:** la sección pasa a ser **0.3.0** con fecha 2026-12-15.
 
-**No hecho:** no se creó el tag `v0.3.0`, no hay commits ni se subió la rama, así que el CI de Linux y Windows no ha corrido y la landing publicada sigue siendo la anterior.
+**Publicación:** al escribir esta sección faltaban el commit, el tag y el CI; la v0.3.0 se publicó después.
